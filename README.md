@@ -1,0 +1,185 @@
+# RosterFlow — Smart Operations Roster Management System
+
+**RosterFlow** is a containerized, constraint-driven workforce scheduling and conflict-resolution platform built for D2C operations teams managing multiple brands, processes, and operational pods.
+
+Unlike static calendar spreadsheets, RosterFlow separates **brand-process operating calendars**, **employee eligibility & integer workload capacities**, and **daily roster states**, solving monthly schedules via **Google OR-Tools CP-SAT** and validating every edit, leave, and rule change through an **independent deterministic audit engine** backed by **PostgreSQL 16**.
+
+---
+
+## 1. Quick Start (One-Command Docker Startup)
+
+### Prerequisites
+- Docker and Docker Compose (`docker compose` or `docker-compose`)
+
+No local Python, Node.js, or PostgreSQL installation or manual `.env` file creation is required for local evaluation:
+
+```bash
+git clone <your-repo-url>
+cd rosterflow
+docker compose up --build
+```
+
+Startup sequence (fully automated via dedicated `init` container):
+1. `postgres` (`postgres:16-alpine`) starts with persistent named volume `rosterflow_pgdata` and passes `pg_isready`.
+2. `init` waits for `postgres` health, runs `alembic upgrade head`, runs idempotent `scripts/seed.py` (never overwrites existing reviewer modifications), generates the baseline **January 2027** demonstration roster via CP-SAT, and exits `0`.
+3. `backend` (FastAPI + Uvicorn, non-root user) starts and exposes `/api/health`, `/api/ready`, and Swagger UI.
+4. `frontend` (React 18 + TypeScript + Vite production build served by Nginx) starts on **`http://localhost:3000`** with SPA fallback and `/api/*` reverse proxy.
+
+### Key Local URLs
+- **Web Application:** `http://localhost:3000`
+- **Swagger / OpenAPI Docs:** `http://localhost:3000/api/docs`
+- **Readiness Check:** `http://localhost:3000/api/ready`
+
+### Useful Docker Lifecycle Commands
+```bash
+docker compose config          # Validate compose configuration
+docker compose up --build -d   # Build and start all services in background
+docker compose ps              # Inspect service health status
+docker compose logs -f         # Stream structured JSON logs
+docker compose restart         # Verify state persistence across restarts
+docker compose down            # Stop containers while preserving named volume
+```
+> **Explicit Destructive Reset (Deletes Local Volume Data):**  
+> `docker compose down -v`
+
+---
+
+## 2. Technology Stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend** | React 18, TypeScript (strict mode), Vite, Tailwind CSS, TanStack Query, TanStack Table, React Hook Form, Zod, Lucide React, Recharts, Nginx |
+| **Backend** | Python 3.11, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic, Google OR-Tools CP-SAT (`9.11.4210`), Pytest |
+| **Database** | PostgreSQL 16 (`psycopg3`) |
+| **CI & Containers** | Docker, Docker Compose, GitHub Actions |
+
+---
+
+## 3. System Architecture & Database ER Diagram
+
+```mermaid
+flowchart LR
+    U["Operations Manager Browser"] -->|HTTP :3000| N["Nginx Static SPA + Reverse Proxy"]
+    N -->|"/ (SPA fallback)"| R["React 18 + TypeScript Bundle"]
+    N -->|"/api/* proxy"| F["FastAPI + Uvicorn (Python 3.11)"]
+    F --> S["OR-Tools CP-SAT Solver Service"]
+    F --> V["Independent Deterministic Validator"]
+    F --> DB[("PostgreSQL 16 (rosterflow_pgdata)")]
+```
+
+```mermaid
+erDiagram
+    PODS ||--|| POD_LEADS : led_by
+    PODS ||--o{ EMPLOYEES : contains
+    PODS ||--o{ BRANDS : owns
+    BRANDS ||--o{ BRAND_PROCESS_CONFIGS : configures
+    PROCESSES ||--o{ BRAND_PROCESS_CONFIGS : defines
+    BRAND_PROCESS_CONFIGS ||--o{ COVERAGE_OVERRIDES : overrides
+    EMPLOYEES ||--o{ EMPLOYEE_ALLOCATIONS : authorized_for
+    BRAND_PROCESS_CONFIGS ||--o{ EMPLOYEE_ALLOCATIONS : staffed_by
+    EMPLOYEES ||--o{ EMPLOYEE_ABSENCES : logs
+    ROSTERS ||--o{ ROSTER_ENTRIES : contains
+    ROSTERS ||--o{ ROSTER_CONFLICTS : tracks
+    ROSTERS ||--o{ SCHEDULING_RUNS : records
+    ROSTER_ENTRIES ||--o{ ROSTER_ALLOCATIONS : assigns
+    BRAND_PROCESS_CONFIGS ||--o{ ROSTER_ALLOCATIONS : fulfilled_by
+```
+
+See [docs/architecture.md](docs/architecture.md) and [docs/scheduling-logic.md](docs/scheduling-logic.md) for deeper technical details.
+
+---
+
+## 4. Core Scheduling, Validation & Operations Features
+
+- **Rule Precedence (`policy_resolver.py`):** Shared deterministically by both CP-SAT and the validator: `Employee override > Pod configuration > Company default`.
+- **Daily Statuses & `STANDBY` Semantics:** Supports `WORKING`, `STANDBY` (eligible `RELIEF` agents on duty without an active assignment), `WEEKLY_OFF`, `PLANNED_LEAVE`, `COMP_OFF`, `PUBLIC_HOLIDAY_OFF`, and `UNAVAILABLE`. `STANDBY` does **not** count toward mandatory weekly-off rest quotas (`weekly_off_count`), ensuring relief agents always receive full weekly rest, while `max_consecutive_days` counts active `WORKING` shifts.
+- **Capped Coverage Calculation:** `coverage_pct = sum(min(actual, required)) / sum(required) * 100`. Overstaffing on one brand never hides understaffing elsewhere; zero-demand days are excluded cleanly.
+- **Lexicographic CP-SAT Optimization:**
+  1. Minimize uncovered mandatory staffing (`unmet` slack variables).
+  2. Minimize deviations from baseline schedule during localized partial repair.
+  3. Minimize `BACKUP` usage, employee preferred off-day violations, and off/Sunday distribution spread.
+- **Independent Deterministic Validation:** Audits persisted and simulated rosters after generation, manual edits, leave approvals/cancellations, calendar updates, and prior to publication (`DRAFT` → `VALIDATED` → `PUBLISHED`). Publication is strictly blocked if any `ERROR` exists; non-blocking `WARNING`s (e.g., preferred off-day overrides) are allowed with visibility.
+- **All 5 Stakeholder Views:** Company-wide, Pod-wise, Brand-wise, Process-wise, and Employee-wise views inside the Roster Planner, plus Coverage Analysis, Conflict Resolution, What-If Simulator, Master Data CRUD, CSV Export, and Immutable Roster Revision History.
+- **Isolated Reviewer Workspaces:** Each browser session automatically receives an isolated sandbox (`X-Workspace-Id`) cloned from the baseline demo; resetting demo data resets only that reviewer's workspace.
+
+---
+
+## 5. Seed Dataset (`January 2027` Default Demo)
+
+- **34 Employees** across **4 Operational Pods** (`POD-ALPHA`, `POD-BETA`, `POD-GAMMA`, `POD-DELTA`), including **4 Pod Leads**, **28 Primary Operational Employees**, and **6 Cross-Trained Relief Employees**.
+- **20 Fictional D2C Brands** (`16` single-primary-resource = 80%, `4` multi-resource = 20% covering both process-split and shared high-volume CS) across **5 Processes** (`CS`, `ACC`, `RETENTION`, `NDR`, `OM`).
+- **5 Reproducible Demo Scenarios** accessible from the Overview dashboard (`Normal Baseline`, `Single-Resource Leave Emergency`, `Multi-Brand Ripple Disruption`, `No Eligible Backup Shortage`, `Localized Partial Recovery`).
+
+---
+
+## 6. Automated Tests & Performance Benchmarks
+
+### Verified Test Suite (`pytest` against PostgreSQL 16)
+- **16 / 16 tests passed** inside Docker against PostgreSQL 16 (`test_seed_dataset_and_initial_feasible_roster`, `test_full_api_workflow_edits_backups_simulation_and_publish`, `test_leave_creation_and_cancellation_revalidates`, `test_isolated_reviewer_workspaces`, `test_policy_precedence_employee_over_pod_over_company`, `test_standby_status_for_relief_and_off_quota`, `test_capped_coverage_prevents_overstaffing_hiding_understaffing`, `test_leap_year_and_month_boundaries`, `test_multiple_processes_single_brand_and_cross_brand`, `test_public_holidays_and_preferred_off_override`, `test_single_resource_absence_with_no_eligible_backup`, `test_validator_detects_shift_overload_duplicate_and_unauthorized`, `test_locked_assignments_and_partial_regeneration`, `test_solver_timeout_and_min_staffing_override`, `test_validator_weekly_off_quota_and_consecutive_days`, `test_safe_employee_deactivation_and_multi_resource_brand`).
+- Frontend `tsc --noEmit`, `eslint --max-warnings 0`, and `vite build` all pass with zero errors and zero warnings.
+
+### Measured CP-SAT Benchmarks (`scripts/benchmark.py`)
+| Scale | Employees | Brand-Process Configs | Solver Status | Duration (ms) | Coverage | Errors |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1x (Baseline)** | 34 | 64 | `FEASIBLE` | 13,653 ms | 100.0% | 0 |
+| **2x (Doubled, 15s budget)** | 68 | 128 | `FEASIBLE` | 15,179 ms | 99.15% | 32 |
+
+*(Note: At 2x scale under a monolithic 15s budget, CP-SAT reaches 99.15% coverage; partitioning independent pods into parallel pod-level solves is documented below as the primary scaling step.)*
+
+---
+
+## 7. Tell Us How You Think (Section 8 Assessment Answers)
+
+### 1. How did you model employees, brands, processes, pods, and their relationships?
+I modeled the organization in normalized PostgreSQL 16 tables separating **structure**, **authorization**, **operating rules**, and **daily execution**:
+- `pods` and `pod_leads` group employees and brands under dedicated leadership without circular foreign keys.
+- `brand_process_configs` defines which processes (`CS`, `ACC`, `RETENTION`, `NDR`, `OM`) are active for each brand, along with their operating calendar, required shift, default minimum coverage, and integer workload units. `coverage_overrides` handles date-specific peaks.
+- `employee_allocations` links `employees` to `brand_process_configs` with an explicit role (`PRIMARY`, `SHARED`, `BACKUP`) and rank. Single-resource vs. multi-resource brand classification is derived dynamically from active `PRIMARY`/`SHARED` allocations rather than stored as a mutable flag.
+- `roster_entries` stores each employee's daily status (`WORKING`, `STANDBY`, `WEEKLY_OFF`, `PLANNED_LEAVE`, `COMP_OFF`, `PUBLIC_HOLIDAY_OFF`, `UNAVAILABLE`) and links to `roster_allocations` (`brand_process_config_id` FK).
+
+### 2. How does your system generate a roster and determine whether it satisfies the required constraints?
+`RosterSolverService` formulates the month as an exact **OR-Tools CP-SAT** constraint-programming model decoupled from FastAPI and SQLAlchemy. It enforces hard constraints (active eligibility, approved absences, `Employee > Pod > Company` weekly-off and consecutive-day rules across month boundaries, shift compatibility, max distinct brands per day, integer workload limits, operating calendars, and manual locks) and optimizes lexicographically: coverage fulfillment first, then minimal repair diff, then backup avoidance, off-day preferences, and fair off distribution. Immediately afterward, `IndependentValidatorService` audits the persisted `RosterEntry` and `RosterAllocation` records from scratch—verifying zero reliance on solver flags before allowing `VALIDATED` or `PUBLISHED` transitions.
+
+### 3. How did you handle the difference between single-resource brands and brands with multiple employees?
+Both use the exact same relational schema and solver equations—no fragile `if single_resource:` branches. The key modeling insight is **brand-level grouping**: in CP-SAT, `works_brand[e, b, d]` activates when employee `e` covers *any* process of brand `b` on day `d`. Therefore, a dedicated single-resource specialist managing `CS (4u) + ACC (2u) + NDR (2u)` for one brand counts as **1 brand** and **8 workload units**, whereas covering processes across two distinct brands counts as **2 brands**. On multi-resource brands, distinct specialists or shared `CS` cohorts (`min_coverage >= 2`) naturally share the brand's daily demand independently per process.
+
+### 4. What happens when an employee manages all processes for a brand but is unavailable on a required working day?
+When a single-resource specialist takes a weekly off, planned leave, or comp-off on an operating day:
+1. During full generation, CP-SAT dispatches an eligible `BACKUP` / pod `RELIEF` employee (`STANDBY` pool) who has shift compatibility, remaining brand/workload capacity, and valid weekly-off slack.
+2. If unavailability occurs *after* generation (or no eligible backup exists), `IndependentValidatorService` flags exact `COVERAGE_GAP` `ERROR` records for each uncovered process on that brand, blocks publication (`HTTP 422`), and `backup_service.recommend_backups` ranks valid replacement candidates with projected workload impact so the manager can assign a backup in one click or run localized partial repair.
+
+### 5. How does your system handle conflicting requirements or insufficient staffing?
+Rather than failing silently or returning an invalid schedule, CP-SAT includes non-negative `unmet` slack variables per `(brand_process_config, date)` with the highest lexicographic penalty. When full coverage is mathematically impossible (such as simultaneous primary and relief absence), the solver produces the best valid draft possible while honoring all hard rest/leave constraints, and `IndependentValidatorService` writes structured `RosterConflict` rows with severity (`ERROR` vs. `WARNING`), expected vs. actual headcount, exact shortage, root cause, and corrective actions. Mandatory client coverage overrides soft `preferred_off_days` (logged as non-blocking `PREFERENCE_VIOLATION` warnings).
+
+### 6. Which parts of the process did you automate, and which did you leave under human control? Why?
+- **Automated:** Monthly CP-SAT optimization across all 34 employees and 64 brand-process streams, boundary-aware rest/consecutive-day enforcement, instant deterministic validation after every mutation, candidate filtering/ranking for backups, and localized partial repair on impacted dates.
+- **Human-Controlled:** Approving/cancelling leaves, adjusting client rules and overrides, choosing between ranked backup candidates (where human context like client rapport or burnout matters), simulating What-If trade-offs before committing, manually locking overrides, and final roster publication. Automation eliminates combinatorial drudgery while keeping accountability and client-facing exceptions with the operations manager.
+
+### 7. If the company doubled its team and brand count, what would you change about your solution?
+As demonstrated in our `2x` benchmark (`68` employees, `128` configs hitting `99.15%` under a single 15s monolithic solve), solving all pods in one coupled CP-SAT model becomes the main bottleneck. At `2x`+ scale I would:
+1. **Partition CP-SAT solves by Pod** (solving 8 independent ~8-employee subproblems in parallel in <1s each, then running a lightweight cross-pod relief pass only for remaining shortages).
+2. **Move full-month generation to an async background task queue** returning a `SchedulingRun` job ID polled by TanStack Query.
+3. **Add read-optimized SQL projections / pagination** for the Company-Wide matrix and archive historical entries older than 6 months.
+
+### 8. If you had one additional week to work on this, what would you improve first?
+1. Pod-partitioned parallel CP-SAT solving with warm-started cross-pod relief spillover.
+2. Multi-day shift-swap recommendations (e.g., swapping a relief agent's Tuesday standby with Thursday off automatically to resolve a multi-day leave).
+3. Role-based authentication (`Ops Manager` vs `Pod Lead` approval sign-off workflow) and webhook/Slack alerts when a published roster requires a draft revision.
+4. Automated Playwright E2E regression suite inside GitHub Actions alongside visual coverage diffing between revisions.
+
+---
+
+## 8. Environment Variables & Production Deployment
+
+See [`.env.example`](.env.example). Local Docker Compose provides development defaults automatically; when `APP_ENV=production`, `app/core/config.py` enforces non-default `DATABASE_URL` and `SECRET_KEY` (>= 24 chars).
+
+**Recommended Free/Low-Cost Public Deployment Topology:**
+- **Database:** Managed PostgreSQL 16 (Neon or Supabase)
+- **Backend:** Container host (Render or Railway) pointing to `backend/Dockerfile` (`alembic upgrade head` + `python -m scripts.seed` as release/start command, `APP_ENV=production`, `CORS_ORIGINS=https://<your-vercel-domain>`)
+- **Frontend:** Vercel (`frontend/` root directory, `VITE_API_BASE_URL=https://<your-backend-domain>/api` + `vercel.json` SPA/API rewrites)
+
+---
+
+## 9. Known Limitations
+
+- Monolithic single-model CP-SAT solve across all pods can approach the 15s default timeout at `2x`+ scale; authentication/RBAC is omitted intentionally for frictionless reviewer evaluation (using `X-Workspace-Id` sandboxes instead); optional LLM conflict explanation requires `GEMINI_API_KEY` and gracefully falls back to the deterministic diagnostic engine when unset.
