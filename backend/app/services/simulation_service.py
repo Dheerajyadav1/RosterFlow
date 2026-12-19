@@ -13,10 +13,14 @@ from app.scheduling.types import (
     AbsenceSpec,
     BaselineEntrySpec,
     CalendarConfigSpec,
+    ManualLockSpec,
     SolverInput,
 )
 from app.scheduling.validator_service import EntrySnapshot, IndependentValidatorService
-from app.services.roster_service import load_scheduling_context, log_audit, validate_roster
+from app.services.draft_service import lock_active_drafts, refresh_drafts
+from app.services.roster_service import (
+    load_scheduling_context, lock_editable_roster, log_audit, sync_manual_lock, validate_roster,
+)
 
 
 def _date_range(start_d: date, end_d: date) -> List[date]:
@@ -26,6 +30,58 @@ def _date_range(start_d: date, end_d: date) -> List[date]:
         days.append(cur)
         cur += timedelta(days=1)
     return days
+
+
+def _validate_scenario(db: Session, roster: Roster, scenario: str, params: Dict[str, Any]) -> None:
+    """Check input and date bounds before previewing or persisting any change."""
+    try:
+        if scenario in ("EMPLOYEE_LEAVE", "EMPLOYEE_UNAVAILABLE"):
+            start = date.fromisoformat(str(params["start_date"]))
+            end = date.fromisoformat(str(params["end_date"]))
+        else:
+            start = end = date.fromisoformat(str(params["target_date"]))
+        if start > end or any(d.isoformat()[:7] != roster.month for d in (start, end)):
+            raise HTTPException(422, "Choose a valid date range inside the roster month.")
+        if scenario == "INCREASE_STAFFING":
+            if not 0 <= int(params["new_min_coverage"]) <= 50:
+                raise ValueError
+            config_id = db.scalar(select(BrandProcessConfig.id).where(
+                BrandProcessConfig.brand_id == int(params["brand_id"]),
+                BrandProcessConfig.process_id == int(params["process_id"]),
+                BrandProcessConfig.is_active.is_(True),
+            ))
+            if config_id is None:
+                raise HTTPException(422, "Choose a configured process for this brand.")
+            return
+        if scenario == "WEEKLY_OFF_CHANGE" and params.get("new_status", "WEEKLY_OFF") != "WEEKLY_OFF":
+            raise HTTPException(422, "Choose a weekly off for this scenario.")
+        if scenario == "WEEKLY_OFF_CHANGE":
+            employee_id = int(params["employee_id"])
+            if db.scalar(select(EmployeeAbsence.id).where(
+                EmployeeAbsence.workspace_id == roster.workspace_id,
+                EmployeeAbsence.employee_id == employee_id,
+                EmployeeAbsence.status == "APPROVED",
+                EmployeeAbsence.start_date <= start, EmployeeAbsence.end_date >= start,
+            )):
+                raise HTTPException(409, "This day already has an approved absence.")
+            if db.scalar(select(RosterEntry.id).where(
+                RosterEntry.roster_id == roster.id, RosterEntry.employee_id == employee_id,
+                RosterEntry.work_date == start, RosterEntry.is_locked.is_(True),
+                RosterEntry.daily_status != "WEEKLY_OFF",
+            )):
+                raise HTTPException(409, "Unlock this entry before changing its weekly off.")
+        keys = ("from_employee_id", "to_employee_id") if scenario == "REASSIGN_EMPLOYEE" else ("employee_id",)
+        if scenario == "REASSIGN_EMPLOYEE":
+            int(params["brand_id"])
+            int(params["process_id"])
+        for key in keys:
+            if not db.scalar(select(RosterEntry.id).where(
+                RosterEntry.roster_id == roster.id, RosterEntry.employee_id == int(params[key]),
+                RosterEntry.work_date == start,
+            )):
+                raise HTTPException(422, "Choose an employee on this roster.")
+    except (TypeError, KeyError, ValueError, OverflowError) as exc:
+        raise HTTPException(422, "Invalid or missing scenario parameters.") from exc
 
 
 def simulate_what_if(
@@ -38,6 +94,7 @@ def simulate_what_if(
     roster = db.scalar(select(Roster).where(Roster.id == roster_id))
     if roster is None:
         raise HTTPException(status_code=404, detail="Roster not found")
+    _validate_scenario(db, roster, scenario_type, params)
 
     (
         dates,
@@ -160,6 +217,8 @@ def simulate_what_if(
         t_date = date.fromisoformat(str(params["target_date"]))
         new_status = str(params.get("new_status", "WEEKLY_OFF"))
         impacted_dates.add(t_date)
+        # The requested day off is a constraint, not just a baseline preference.
+        lock_specs.append(ManualLockSpec(emp_id, t_date, "WEEKLY_OFF", ()))
         if (emp_id, t_date) in snap_by_ed:
             snap_by_ed[(emp_id, t_date)].daily_status = new_status
             if new_status != "WORKING":
@@ -306,6 +365,7 @@ def simulate_what_if(
 
     return {
         "roster_id": roster_id,
+        "version_id": roster.version_id,
         "scenario_type": scenario_type,
         "before": {
             "coverage_percentage": before_summary.coverage_percentage,
@@ -342,43 +402,39 @@ def apply_what_if_change(
     scenario_type: str,
     params: Dict[str, Any],
     apply_partial_repair: bool = True,
+    expected_version_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    roster = db.scalar(select(Roster).where(Roster.id == roster_id))
-    if roster is None:
-        raise HTTPException(status_code=404, detail="Roster not found")
-    if roster.status == "PUBLISHED":
-        raise HTTPException(status_code=409, detail="Published rosters are immutable. Create a new revision first.")
+    drafts = []
+    if scenario_type != "WEEKLY_OFF_CHANGE":
+        target = db.get(Roster, roster_id)
+        if target is None:
+            raise HTTPException(404, "Roster not found")
+        drafts = lock_active_drafts(db, target.workspace_id, target.month)
+    roster = lock_editable_roster(db, roster_id)
+    if expected_version_id is not None and expected_version_id != roster.version_id:
+        raise HTTPException(409, "Roster changed. Run the simulation again.")
+    if scenario_type not in ("EMPLOYEE_LEAVE", "EMPLOYEE_UNAVAILABLE", "INCREASE_STAFFING", "WEEKLY_OFF_CHANGE"):
+        raise HTTPException(422, "Unsupported scenario for application.")
+    _validate_scenario(db, roster, scenario_type, params)
 
     impacted_dates: Set[date] = set()
+    changes = []
 
     if scenario_type in ("EMPLOYEE_LEAVE", "EMPLOYEE_UNAVAILABLE"):
-        emp_id = int(params["employee_id"])
-        s_date = date.fromisoformat(str(params["start_date"]))
-        e_date = date.fromisoformat(str(params["end_date"]))
-        ab_type = "PLANNED_LEAVE" if scenario_type == "EMPLOYEE_LEAVE" else "UNAVAILABLE"
-        db.add(
-            EmployeeAbsence(
-                workspace_id=roster.workspace_id,
-                employee_id=emp_id,
-                start_date=s_date,
-                end_date=e_date,
-                absence_type=ab_type,
-                status="APPROVED",
-                reason=params.get("reason", "Applied from What-If Simulator"),
-            )
+        start = date.fromisoformat(str(params["start_date"]))
+        end = date.fromisoformat(str(params["end_date"]))
+        absence = EmployeeAbsence(
+            workspace_id=roster.workspace_id,
+            employee_id=int(params["employee_id"]),
+            start_date=start,
+            end_date=end,
+            absence_type="PLANNED_LEAVE" if scenario_type == "EMPLOYEE_LEAVE" else "UNAVAILABLE",
+            status="APPROVED",
+            reason=params.get("reason", "Applied from What-If Simulator"),
         )
-        for d in _date_range(s_date, e_date):
-            impacted_dates.add(d)
-            ent = db.scalar(
-                select(RosterEntry)
-                .options(selectinload(RosterEntry.allocations))
-                .where(RosterEntry.roster_id == roster_id, RosterEntry.employee_id == emp_id, RosterEntry.work_date == d)
-            )
-            if ent is not None:
-                ent.daily_status = ab_type
-                ent.total_workload_units = 0
-                ent.allocations.clear()
-                ent.version_id += 1
+        db.add(absence)
+        changes.append(absence)
+        impacted_dates.update(_date_range(start, end))
 
     elif scenario_type == "INCREASE_STAFFING":
         b_id = int(params["brand_id"])
@@ -424,17 +480,23 @@ def apply_what_if_change(
             .options(selectinload(RosterEntry.allocations))
             .where(RosterEntry.roster_id == roster_id, RosterEntry.employee_id == emp_id, RosterEntry.work_date == t_date)
         )
-        if ent is not None:
-            ent.daily_status = new_status
-            if new_status != "WORKING":
-                ent.total_workload_units = 0
-                ent.allocations.clear()
-            ent.version_id += 1
+        if ent is None:
+            raise HTTPException(404, "Roster entry not found")
+        ent.daily_status = new_status
+        ent.total_workload_units = 0
+        ent.allocations.clear()
+        ent.is_locked = True
+        ent.is_manual_override = True
+        ent.override_note = "Weekly off applied from What-If Simulator"
+        ent.version_id += 1
+        sync_manual_lock(db, roster, ent, [])
 
-    db.flush()
+    # Shared leave and staffing changes affect every active revision in the month.
+    # Only the selected revision should have its assignments repaired.
+    refresh_drafts(db, drafts, changes, defer_validation_id=roster_id)
 
     if apply_partial_repair and impacted_dates:
-        run_partial_repair(db, roster_id=roster_id, target_dates=impacted_dates)
+        run_partial_repair(db, roster_id=roster_id, target_dates=impacted_dates, commit=False)
 
     log_audit(
         db,
@@ -459,12 +521,9 @@ def run_partial_repair(
     db: Session,
     roster_id: int,
     target_dates: Optional[Set[date]] = None,
+    *, commit: bool = True,
 ) -> Dict[str, Any]:
-    roster = db.scalar(select(Roster).where(Roster.id == roster_id))
-    if roster is None:
-        raise HTTPException(status_code=404, detail="Roster not found")
-    if roster.status == "PUBLISHED":
-        raise HTTPException(status_code=409, detail="Cannot repair a published roster; create a draft revision first.")
+    roster = lock_editable_roster(db, roster_id)
 
     (
         dates,
@@ -498,7 +557,7 @@ def run_partial_repair(
     }
 
     if not target_dates:
-        _, pre_summary = validate_roster(db, roster_id, update_status=False)
+        _, pre_summary = validate_roster(db, roster_id, update_status=False, commit=False)
         target_dates = {c.conflict_date for c in pre_summary.conflicts if c.severity == "ERROR"}
         if not target_dates:
             return {"status": "NO_REPAIR_NEEDED", "changed_entries": 0, "error_count": 0}
@@ -578,7 +637,7 @@ def run_partial_repair(
         details={"changed_entries": changed_count, "target_dates": [d.isoformat() for d in sorted(target_dates)]},
     )
     db.flush()
-    _, summary = validate_roster(db, roster_id)
+    _, summary = validate_roster(db, roster_id, commit=commit)
     return {
         "status": out.solver_status,
         "duration_ms": out.duration_ms,

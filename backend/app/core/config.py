@@ -15,7 +15,6 @@ class Settings(BaseSettings):
     DEFAULT_DEMO_MONTH: str = "2027-01"
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173"
     GEMINI_API_KEY: str = ""
-    OPENAI_API_KEY: str = ""
     AI_MODEL_NAME: str = "gemini-2.5-flash"
 
     @field_validator("APP_ENV")

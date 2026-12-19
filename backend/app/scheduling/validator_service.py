@@ -46,6 +46,7 @@ class ValidationSummary:
     covered_slots: int
     coverage_percentage: float
     is_publishable: bool
+    eligible_staffing: Dict[Tuple[int, date], int] = field(default_factory=dict)
 
 
 class IndependentValidatorService:
@@ -213,7 +214,14 @@ class IndependentValidatorService:
                         cfg = cfg_map.get(c_id)
                         eff_units = cfg.workload_units if cfg else units
                         total_units += eff_units
-                        cfg_coverage[(c_id, d)] += 1
+                        if (
+                            cfg is not None
+                            and (e_id, c_id) in authorized_set
+                            and (e_id, d) not in absence_by_ed
+                            and is_shift_compatible(emp.shift_type, cfg.required_shift_type)
+                            and not (policy.enforce_fixed_off and emp.fixed_off_day == d.weekday())
+                        ):
+                            cfg_coverage[(c_id, d)] += 1
 
                         if (e_id, c_id) not in authorized_set:
                             conflicts.append(
@@ -298,7 +306,7 @@ class IndependentValidatorService:
             combined_rest = t_rest + m_rest
             t_len = len(t_work)
 
-            if policy.weekly_off_count > 0 and len(combined_rest) >= 7:
+            if len(combined_rest) >= 7:
                 reported_wo_dates: Set[date] = set()
                 for start in range(0, len(combined_rest) - 6):
                     if start + 7 <= t_len:
@@ -361,7 +369,7 @@ class IndependentValidatorService:
 
         primary_by_cfg: Dict[int, List[int]] = defaultdict(list)
         for al in allocations:
-            if al.allocation_role in ("PRIMARY", "SHARED"):
+            if al.employee_id in emp_map and al.allocation_role in ("PRIMARY", "SHARED"):
                 primary_by_cfg[al.brand_process_config_id].append(al.employee_id)
 
         for c_id, cfg in cfg_map.items():
@@ -447,4 +455,5 @@ class IndependentValidatorService:
             covered_slots=covered_slots,
             coverage_percentage=cov_pct,
             is_publishable=(error_count == 0),
+            eligible_staffing=dict(cfg_coverage),
         )

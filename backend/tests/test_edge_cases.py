@@ -83,3 +83,34 @@ def test_safe_employee_deactivation_and_multi_resource_brand(client, db_session)
     val = client.post(f"/api/rosters/{roster_id}/validate")
     assert val.status_code == 200
     assert emp15 is not None
+
+
+def test_employee_weekly_off_override_raises_max_working_days():
+    from app.scheduling.policy_resolver import resolve_employee_policy
+    from app.scheduling.types import WeeklyOffPolicySpec
+
+    company_default = WeeklyOffPolicySpec(
+        id=1,
+        pod_id=None,
+        min_offs_per_week=2,
+        max_consecutive_working_days=5,
+        max_working_days_per_week=5,
+        enforce_fixed_off=True,
+    )
+    emp_override = EmployeeSpec(
+        1, "E1", "Override Emp", 1, "AGENT", "PRIMARY", "DAY", 2, 10, 6, 1, None, (), True
+    )
+    emp_inherit = EmployeeSpec(
+        2, "E2", "Inherit Emp", 1, "AGENT", "PRIMARY", "DAY", 2, 10, None, None, None, (), True
+    )
+
+    p_override = resolve_employee_policy(emp_override, {}, company_default)
+    p_inherit = resolve_employee_policy(emp_inherit, {}, company_default)
+
+    assert p_override.weekly_off_count == 1
+    assert p_override.max_working_days_per_week == 6
+    assert p_override.max_consecutive_working_days == 6
+
+    assert p_inherit.weekly_off_count == 2
+    assert p_inherit.max_working_days_per_week == 5
+    assert p_inherit.max_consecutive_working_days == 5

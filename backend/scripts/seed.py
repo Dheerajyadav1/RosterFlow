@@ -16,9 +16,92 @@ from app.models.rules import (
     PublicHoliday,
     WeeklyOffRule,
 )
+from app.scheduling.types import BaselineEntrySpec
 from app.services.roster_service import generate_roster, log_audit, validate_roster
 
 logger = logging.getLogger(__name__)
+
+
+def _seed_calendar(db: Session, emp_map: Dict[str, Employee]) -> None:
+    # 7. Public Holidays
+    db.add_all(
+        [
+            PublicHoliday(workspace_id="default", holiday_date=date(2027, 1, 1), name="New Year's Day", region="NATIONAL"),
+            PublicHoliday(workspace_id="default", holiday_date=date(2027, 1, 26), name="Republic Day", region="NATIONAL"),
+        ]
+    )
+
+    # 9. Staggered Feasible Planned Leaves & Approved Comp-Offs
+    absences = [
+        EmployeeAbsence(
+            workspace_id="default",
+            employee_id=emp_map["EMP-002"].id,
+            start_date=date(2027, 1, 11),
+            end_date=date(2027, 1, 12),
+            absence_type="PLANNED_LEAVE",
+            status="APPROVED",
+            reason="Family travel (covered by Pod Alpha relief)",
+        ),
+        EmployeeAbsence(
+            workspace_id="default",
+            employee_id=emp_map["EMP-009"].id,
+            start_date=date(2027, 1, 18),
+            end_date=date(2027, 1, 19),
+            absence_type="PLANNED_LEAVE",
+            status="APPROVED",
+            reason="Personal leave",
+        ),
+        EmployeeAbsence(
+            workspace_id="default",
+            employee_id=emp_map["EMP-016"].id,
+            start_date=date(2027, 1, 7),
+            end_date=date(2027, 1, 7),
+            absence_type="APPROVED_COMP_OFF",
+            status="APPROVED",
+            reason="Comp-off for holiday peak coverage",
+        ),
+        EmployeeAbsence(
+            workspace_id="default",
+            employee_id=emp_map["EMP-023"].id,
+            start_date=date(2027, 1, 21),
+            end_date=date(2027, 1, 22),
+            absence_type="PLANNED_LEAVE",
+            status="APPROVED",
+            reason="Medical appointment",
+        ),
+        EmployeeAbsence(
+            workspace_id="default",
+            employee_id=emp_map["EMP-020"].id,
+            start_date=date(2027, 1, 28),
+            end_date=date(2027, 1, 29),
+            absence_type="APPROVED_COMP_OFF",
+            status="APPROVED",
+            reason="Comp-off post flash sale",
+        ),
+    ]
+    db.add_all(absences)
+
+
+def _demo_shifts(db: Session, employees: Dict[str, Employee], month: str) -> Tuple[BaselineEntrySpec, ...]:
+    """Keep the guided disruption examples reproducible across solver runs."""
+    if month != "2027-01":
+        return ()
+    shifts = []
+    for code, days in (("EMP-001", (1,)), ("EMP-002", (14, 15, 16)), ("EMP-004", (19,))):
+        employee = employees.get(code)
+        if not employee or not employee.is_active:
+            continue
+        configs = tuple(db.scalars(select(EmployeeAllocation.brand_process_config_id).where(
+            EmployeeAllocation.employee_id == employee.id, EmployeeAllocation.is_active.is_(True),
+            EmployeeAllocation.allocation_role == "PRIMARY",
+        )))
+        if configs:
+            shifts.extend(BaselineEntrySpec(employee.id, date(2027, 1, d), "WORKING", configs) for d in days)
+    # Reserve relief on the example dates so dispatch never needs to override mandatory rest.
+    relief = employees.get("EMP-029")
+    if relief and relief.is_active and relief.employee_type == "RELIEF":
+        shifts.extend(BaselineEntrySpec(relief.id, date(2027, 1, d), "STANDBY", ()) for d in (1, 14, 15, 16))
+    return tuple(shifts)
 
 
 def seed_database(db: Session, generate_initial_roster: bool = True) -> Dict[str, int]:
@@ -351,14 +434,6 @@ def seed_database(db: Session, generate_initial_roster: bool = True) -> Dict[str
     add_alloc("EMP-028", "APEX", ["CS"], "BACKUP", 2)
     add_alloc("EMP-029", "VOLT", ["CS", "OM", "NDR"], "BACKUP", 3)
 
-    # 7. Public Holidays
-    db.add_all(
-        [
-            PublicHoliday(workspace_id="default", holiday_date=date(2027, 1, 1), name="New Year's Day", region="NATIONAL"),
-            PublicHoliday(workspace_id="default", holiday_date=date(2027, 1, 26), name="Republic Day", region="NATIONAL"),
-        ]
-    )
-
     # 8. Weekly-Off Rules (Company Default + Pod Override example)
     db.add_all(
         [
@@ -381,55 +456,7 @@ def seed_database(db: Session, generate_initial_roster: bool = True) -> Dict[str
         ]
     )
 
-    # 9. Staggered Feasible Planned Leaves & Approved Comp-Offs
-    absences = [
-        EmployeeAbsence(
-            workspace_id="default",
-            employee_id=emp_map["EMP-002"].id,
-            start_date=date(2027, 1, 11),
-            end_date=date(2027, 1, 12),
-            absence_type="PLANNED_LEAVE",
-            status="APPROVED",
-            reason="Family travel (covered by Pod Alpha relief)",
-        ),
-        EmployeeAbsence(
-            workspace_id="default",
-            employee_id=emp_map["EMP-009"].id,
-            start_date=date(2027, 1, 18),
-            end_date=date(2027, 1, 19),
-            absence_type="PLANNED_LEAVE",
-            status="APPROVED",
-            reason="Personal leave",
-        ),
-        EmployeeAbsence(
-            workspace_id="default",
-            employee_id=emp_map["EMP-016"].id,
-            start_date=date(2027, 1, 7),
-            end_date=date(2027, 1, 7),
-            absence_type="APPROVED_COMP_OFF",
-            status="APPROVED",
-            reason="Comp-off for holiday peak coverage",
-        ),
-        EmployeeAbsence(
-            workspace_id="default",
-            employee_id=emp_map["EMP-023"].id,
-            start_date=date(2027, 1, 21),
-            end_date=date(2027, 1, 22),
-            absence_type="PLANNED_LEAVE",
-            status="APPROVED",
-            reason="Medical appointment",
-        ),
-        EmployeeAbsence(
-            workspace_id="default",
-            employee_id=emp_map["EMP-020"].id,
-            start_date=date(2027, 1, 28),
-            end_date=date(2027, 1, 29),
-            absence_type="APPROVED_COMP_OFF",
-            status="APPROVED",
-            reason="Comp-off post flash sale",
-        ),
-    ]
-    db.add_all(absences)
+    _seed_calendar(db, emp_map)
 
     log_audit(
         db,
@@ -456,6 +483,7 @@ def seed_database(db: Session, generate_initial_roster: bool = True) -> Dict[str
                 name=f"Operations Roster — {demo_month} (Baseline Demo)",
                 actor="system_seed",
                 workspace_id="default",
+                initial_entries=_demo_shifts(db, emp_map, demo_month),
             )
             logger.info(
                 "Generated initial demo roster %s: solver=%s duration=%dms coverage=%.2f%% errors=%d",
@@ -471,41 +499,28 @@ def seed_database(db: Session, generate_initial_roster: bool = True) -> Dict[str
     return {"skipped": 0, "employees": 34, "pods": 4, "brands": 20, "processes": 5}
 
 
+def clear_workspace(db: Session, workspace_id: str) -> None:
+    """Remove one workspace's planning data. Shared organization records stay intact."""
+    from app.models.roster import ManualAssignmentLock, RosterAuditLog
+
+    for model in (RosterAuditLog, ManualAssignmentLock, EmployeeAbsence, CoverageOverride, PublicHoliday):
+        db.query(model).filter(model.workspace_id == workspace_id).delete()
+    rosters = db.query(Roster).filter(Roster.workspace_id == workspace_id)
+    rosters.update({Roster.parent_roster_id: None})
+    for roster in rosters.all():
+        db.delete(roster)
+    db.flush()
+
+
 def reset_demo_database(db: Session) -> Dict[str, int]:
-    from app.models.roster import (
-        ManualAssignmentLock,
-        RosterAllocation,
-        RosterAuditLog,
-        RosterConflict,
-        RosterEntry,
-        SchedulingRun,
-    )
-
-    for model in (
-        RosterAuditLog,
-        RosterConflict,
-        ManualAssignmentLock,
-        RosterAllocation,
-        RosterEntry,
-        SchedulingRun,
-        Roster,
-        EmployeeAbsence,
-        CoverageOverride,
-        BrandProcessConfig,
-        EmployeeAllocation,
-        WeeklyOffRule,
-        PublicHoliday,
-        PodLead,
-    ):
-        db.query(model).delete()
-
-    db.query(Brand).delete()
-    db.query(Employee).delete()
-    db.query(Pod).delete()
-    db.query(Process).delete()
-    db.commit()
-
-    return seed_database(db, generate_initial_roster=True)
+    employees = {e.employee_code: e for e in db.scalars(select(Employee))}
+    if not employees:
+        return seed_database(db)
+    clear_workspace(db, "default")
+    _seed_calendar(db, employees)
+    db.flush()
+    roster, _, _ = generate_roster(db, month=get_settings().DEFAULT_DEMO_MONTH, actor="system_seed")
+    return {"roster_id": roster.id, "employees": len(employees)}
 
 
 if __name__ == "__main__":

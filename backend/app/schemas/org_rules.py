@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import List, Optional
+from typing import Literal, List, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -225,18 +225,22 @@ class PublicHolidayOut(BaseModel):
     is_active: bool
 
 
+AbsenceKind = Literal["PLANNED_LEAVE", "UNAVAILABLE", "APPROVED_COMP_OFF"]
+AbsenceState = Literal["PENDING", "APPROVED", "CANCELLED"]
+
+
 class AbsenceCreate(BaseModel):
     employee_id: int
     start_date: date
     end_date: date
-    absence_type: str = "PLANNED_LEAVE"
-    status: str = "APPROVED"
+    absence_type: AbsenceKind = "PLANNED_LEAVE"
+    status: AbsenceState = "APPROVED"
     reason: Optional[str] = None
 
 
 class AbsenceUpdate(BaseModel):
-    status: Optional[str] = None
-    absence_type: Optional[str] = None
+    status: Optional[AbsenceState] = None
+    absence_type: Optional[AbsenceKind] = None
     reason: Optional[str] = None
 
 

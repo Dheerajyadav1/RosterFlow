@@ -49,6 +49,7 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
   };
 
   const runSimulation = async () => {
+    setResult(null);
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -66,12 +67,14 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
   };
 
   const handleApply = async (withRepair: boolean) => {
+    if (!result || isPublished) return;
     setLoading(true);
     setErrorMsg(null);
     try {
       await api.applyWhatIf(rosterId, {
         scenario_type: scenarioType,
         params: buildParams(),
+        expected_version_id: result.version_id,
         apply_partial_repair: withRepair,
       });
       await onApplied();
@@ -92,7 +95,7 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
       maxWidth="max-w-3xl"
     >
       <div className="space-y-4 text-sm">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <fieldset disabled={loading} onChange={() => setResult(null)} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="block text-xs font-semibold text-slate-600">Scenario Type</label>
             <select
@@ -164,6 +167,7 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
             </label>
             <input
               type="date"
+              min={month + "-01"}
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
               className="mt-1 h-9 w-full rounded-md border border-slate-300 px-2.5 text-sm"
@@ -175,6 +179,7 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
               <label className="block text-xs font-semibold text-slate-600">End Date</label>
               <input
                 type="date"
+                min={startDate}
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="mt-1 h-9 w-full rounded-md border border-slate-300 px-2.5 text-sm"
@@ -195,7 +200,15 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
               />
             </div>
           )}
-        </div>
+        </fieldset>
+
+        {!isPublished && (
+          <p className="rounded-md bg-slate-50 p-3 text-xs text-slate-600">
+            {scenarioType === "WEEKLY_OFF_CHANGE"
+              ? "Applying locks this day off in this revision. You can unlock it in the roster planner."
+              : "Applying updates all editable rosters for this month in this workspace. Suggested repairs change assignments only in the selected revision."}
+          </p>
+        )}
 
         <div className="flex items-center justify-end gap-2">
           <Button onClick={runSimulation} disabled={loading}>

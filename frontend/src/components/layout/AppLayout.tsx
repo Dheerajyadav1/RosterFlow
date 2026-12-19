@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import {
   AlertTriangle,
   BarChart3,
@@ -31,14 +31,15 @@ const navItems = [
 ];
 
 export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { pathname } = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const { activeRoster, month, setMonth, refreshAll } = useRosterContext();
-  const [workspaceId, setWorkspaceId] = useState<string>(() => getActiveWorkspaceId());
+  const { activeRoster, month, setMonth } = useRosterContext();
+  const workspaceId = getActiveWorkspaceId();
 
-  const handleWorkspaceChange = async (nextWs: string) => {
+  const handleWorkspaceChange = (nextWs: string) => {
     setActiveWorkspaceId(nextWs);
-    setWorkspaceId(nextWs);
-    await refreshAll();
+    // Discard cached queries, selected IDs and any forms from the old workspace.
+    window.location.reload();
   };
 
   const errorCount = activeRoster?.summary_metrics?.error_count ?? 0;
@@ -155,15 +156,16 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 value={workspaceId === "default" ? "default" : "sandbox"}
                 onChange={(e) => {
                   if (e.target.value === "default") {
+                    window.localStorage.setItem("rosterflow_last_sandbox", workspaceId);
                     handleWorkspaceChange("default");
                   } else {
-                    const id = workspaceId !== "default" ? workspaceId : `sandbox-${Math.random().toString(36).slice(2, 8)}`;
+                    const id = workspaceId !== "default" ? workspaceId : window.localStorage.getItem("rosterflow_last_sandbox") ?? `sandbox-${Math.random().toString(36).slice(2, 8)}`;
                     handleWorkspaceChange(id);
                   }
                 }}
                 className="h-7 rounded border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700"
               >
-                <option value="sandbox">Isolated Sandbox ({workspaceId === "default" ? "new" : workspaceId})</option>
+                <option value="sandbox">Roster Sandbox ({workspaceId === "default" ? "new" : workspaceId})</option>
                 <option value="default">Shared Baseline (default)</option>
               </select>
             </div>
@@ -178,7 +180,16 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6">{children}</main>
+        <main className="min-w-0 flex-1 p-4 lg:p-6">
+          {["/employees", "/brands", "/pods"].includes(pathname) && (
+            <p className="mb-4 rounded-lg bg-indigo-50 p-3 text-xs text-indigo-900">
+              {workspaceId === "default"
+                ? "Shared organization changes affect all workspaces and revalidate active drafts."
+                : "Organization settings are read-only in this sandbox. Select Shared Baseline to edit them. Date-specific coverage overrides stay in your workspace."}
+            </p>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );

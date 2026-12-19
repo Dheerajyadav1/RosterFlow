@@ -47,7 +47,7 @@ def resolve_employee_policy(
 
     eff_wo = emp.weekly_off_count if emp.weekly_off_count is not None else base_wo
     eff_consec = emp.max_consecutive_days if emp.max_consecutive_days is not None else base_consec
-    eff_max_wk = min(base_max_wk, max(0, 7 - eff_wo))
+    eff_max_wk = max(0, 7 - eff_wo) if emp.weekly_off_count is not None else min(base_max_wk, max(0, 7 - eff_wo))
 
     return ResolvedEmployeePolicy(
         weekly_off_count=eff_wo,

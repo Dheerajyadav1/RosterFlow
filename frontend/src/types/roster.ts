@@ -251,6 +251,7 @@ export interface AuditLog {
 }
 
 export interface WhatIfResponse {
+  version_id: number;
   roster_id: number;
   scenario_type: string;
   before: { coverage_percentage: number; error_count: number; warning_count: number };

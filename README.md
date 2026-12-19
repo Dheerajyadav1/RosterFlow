@@ -37,7 +37,7 @@ Startup sequence (fully automated via dedicated `init` container):
 Open [RosterFlow locally](http://localhost:3000) after startup. No login is required. Select **January 2027** to explore the seeded roster.
 
 1. Open **Overview** and check coverage for the month. In **Coverage**, compare requirements across brands and processes.
-2. In the **Roster Planner**, choose **What-If Simulator** and try an absence for an employee assigned to a single-resource brand. Choose a working day with an active assignment.
+2. In the **Roster Planner**, choose **What-If Simulator** and try an absence for an employee assigned to a single-resource brand. For example, choose Ananya Sharma on January 14. The initial seed schedules her for GlowAura and reserves relief coverage for the walkthrough. These starting assignments are editable and later roster generations can differ.
 3. Compare the simulated gaps with the baseline. Check which employees qualify as backups before applying any changes. If nobody qualifies, the gap needs a staffing decision.
 4. Return to the planner to inspect individual assignments and export the roster as CSV.
 
@@ -111,7 +111,9 @@ See [docs/architecture.md](docs/architecture.md) and [docs/scheduling-logic.md](
   3. Minimize `BACKUP` usage, employee preferred off-day violations, and off/Sunday distribution spread.
 - **Independent Deterministic Validation:** Audits persisted and simulated rosters after generation, manual edits, leave approvals/cancellations, calendar updates, and prior to publication (`DRAFT` → `VALIDATED` → `PUBLISHED`). Publication is strictly blocked if any `ERROR` exists; non-blocking `WARNING`s (e.g., preferred off-day overrides) are allowed with visibility.
 - **All 5 Stakeholder Views:** Company-wide, Pod-wise, Brand-wise, Process-wise, and Employee-wise views inside the Roster Planner, plus Coverage Analysis, Conflict Resolution, What-If Simulator, Master Data CRUD, CSV Export, and Immutable Roster Revision History.
-- **Isolated Reviewer Workspaces:** Each browser session automatically receives an isolated sandbox (`X-Workspace-Id`) cloned from the baseline demo; resetting demo data resets only that reviewer's workspace.
+- **Reviewer workspaces** keep roster history, leave, holidays and daily coverage overrides separate. Use the workspace selector to switch between your sandbox and **Shared Baseline**. Employee profiles, pods, allocations, calendars and weekly rules are shared. Only Shared Baseline can edit those settings, and changes revalidate active drafts across workspaces.
+- **Reset** replaces the selected workspace's planning data and history. A new or reset sandbox starts with an editable, independently validated copy even when the baseline is published. Resetting the baseline restores the seeded calendar and regenerates a roster using current organization settings. It preserves the other workspaces.
+- **Revision history** is read-only for published and archived rosters. Create a draft revision from the published version to edit it. The next month uses published attendance first and falls back to the latest draft when no published version exists.
 
 ---
 

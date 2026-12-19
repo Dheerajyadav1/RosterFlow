@@ -92,7 +92,7 @@ export const ConflictResolutionPage: React.FC = () => {
     }
   };
 
-  const isPublished = activeRoster?.status === "PUBLISHED";
+  const isPublished = activeRoster?.status === "PUBLISHED" || activeRoster?.status === "ARCHIVED";
 
   return (
     <div className="space-y-4">

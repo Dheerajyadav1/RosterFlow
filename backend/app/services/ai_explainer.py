@@ -11,7 +11,7 @@ def explain_conflict_with_fallback(
 ) -> Dict[str, Any]:
     """
     Generate an operational explanation of a validated conflict and backup options.
-    Uses Gemini/OpenAI if configured, and falls back deterministically when no API key exists.
+    Uses Gemini if GEMINI_API_KEY is configured, and falls back deterministically when no API key exists.
     Never modifies rosters or invents staffing numbers.
     """
     settings = get_settings()

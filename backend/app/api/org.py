@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.workspace import require_shared_editor
 from app.database.session import get_db
 from app.models.org import Brand, Employee, EmployeeAllocation, Pod, PodLead, Process
 from app.models.rules import BrandProcessConfig, WeeklyOffRule
@@ -24,9 +25,9 @@ from app.schemas.org_rules import (
     ProcessCreate,
     ProcessOut,
 )
-from app.services.roster_service import compute_brand_single_resource_map, log_audit
+from app.services.roster_service import commit_master_changes, compute_brand_single_resource_map, log_audit
 
-router = APIRouter(tags=["Organization & Allocations"])
+router = APIRouter(dependencies=[Depends(require_shared_editor)], tags=["Organization & Allocations"])
 
 
 def _pod_to_out(pod: Pod) -> PodOut:
@@ -120,7 +121,7 @@ def create_pod(payload: PodCreate, db: Session = Depends(get_db)):
     db.flush()
     if payload.lead_employee_id is not None:
         db.add(PodLead(pod_id=pod.id, employee_id=payload.lead_employee_id))
-    db.commit()
+    commit_master_changes(db)
     pod = db.scalar(select(Pod).options(selectinload(Pod.pod_lead)).where(Pod.id == pod.id))
     return _pod_to_out(pod)
 
@@ -139,11 +140,15 @@ def update_pod(pod_id: int, payload: PodUpdate, db: Session = Depends(get_db)):
             if pod.pod_lead is not None:
                 db.delete(pod.pod_lead)
         else:
+            if not db.scalar(select(Employee.id).where(
+                Employee.id == lead_id, Employee.is_active.is_(True), Employee.pod_id == pod.id,
+            )):
+                raise HTTPException(422, "Choose an active member of this pod.")
             if pod.pod_lead is not None:
                 pod.pod_lead.employee_id = lead_id
             else:
                 db.add(PodLead(pod_id=pod.id, employee_id=lead_id))
-    db.commit()
+    commit_master_changes(db)
     pod = db.scalar(select(Pod).options(selectinload(Pod.pod_lead)).where(Pod.id == pod_id))
     return _pod_to_out(pod)
 
@@ -165,7 +170,7 @@ def create_employee(payload: EmployeeCreate, db: Session = Depends(get_db)):
     emp = Employee(**payload.model_dump())
     db.add(emp)
     log_audit(db, None, "CREATE_EMPLOYEE", "Employee", payload.employee_code, payload.model_dump())
-    db.commit()
+    commit_master_changes(db)
     db.refresh(emp)
     pod_rules, company_default = _load_policy_maps(db)
     return _employee_to_out(emp, pod_rules, company_default)
@@ -173,7 +178,7 @@ def create_employee(payload: EmployeeCreate, db: Session = Depends(get_db)):
 
 @router.patch("/employees/{employee_id}", response_model=EmployeeOut)
 def update_employee(employee_id: int, payload: EmployeeUpdate, db: Session = Depends(get_db)):
-    emp = db.scalar(select(Employee).where(Employee.id == employee_id))
+    emp = db.scalar(select(Employee).where(Employee.id == employee_id).with_for_update())
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     if payload.version_id is not None and emp.version_id != payload.version_id:
@@ -186,7 +191,7 @@ def update_employee(employee_id: int, payload: EmployeeUpdate, db: Session = Dep
         setattr(emp, k, v)
     emp.version_id += 1
     log_audit(db, None, "UPDATE_EMPLOYEE", "Employee", emp.id, data)
-    db.commit()
+    commit_master_changes(db)
     db.refresh(emp)
     pod_rules, company_default = _load_policy_maps(db)
     return _employee_to_out(emp, pod_rules, company_default)
@@ -194,13 +199,13 @@ def update_employee(employee_id: int, payload: EmployeeUpdate, db: Session = Dep
 
 @router.delete("/employees/{employee_id}", response_model=EmployeeOut)
 def deactivate_employee(employee_id: int, db: Session = Depends(get_db)):
-    emp = db.scalar(select(Employee).where(Employee.id == employee_id))
+    emp = db.scalar(select(Employee).where(Employee.id == employee_id).with_for_update())
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     emp.is_active = False
     emp.version_id += 1
     log_audit(db, None, "DEACTIVATE_EMPLOYEE", "Employee", emp.id, {"employee_code": emp.employee_code})
-    db.commit()
+    commit_master_changes(db)
     db.refresh(emp)
     pod_rules, company_default = _load_policy_maps(db)
     return _employee_to_out(emp, pod_rules, company_default)
@@ -239,7 +244,7 @@ def create_brand(payload: BrandCreate, db: Session = Depends(get_db)):
     brand = Brand(**payload.model_dump())
     db.add(brand)
     log_audit(db, None, "CREATE_BRAND", "Brand", payload.code, payload.model_dump())
-    db.commit()
+    commit_master_changes(db)
     db.refresh(brand)
     return _brand_to_out(brand, compute_brand_single_resource_map(db))
 
@@ -255,7 +260,7 @@ def update_brand(brand_id: int, payload: BrandUpdate, db: Session = Depends(get_
     for k, v in data.items():
         setattr(brand, k, v)
     brand.version_id += 1
-    db.commit()
+    commit_master_changes(db)
     db.refresh(brand)
     return _brand_to_out(brand, compute_brand_single_resource_map(db))
 
@@ -267,7 +272,7 @@ def deactivate_brand(brand_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Brand not found")
     brand.is_active = False
     brand.version_id += 1
-    db.commit()
+    commit_master_changes(db)
     db.refresh(brand)
     return _brand_to_out(brand, compute_brand_single_resource_map(db))
 
@@ -280,9 +285,11 @@ def list_processes(db: Session = Depends(get_db)):
 
 @router.post("/processes", response_model=ProcessOut, status_code=201)
 def create_process(payload: ProcessCreate, db: Session = Depends(get_db)):
+    if db.scalar(select(Process.id).where(Process.code == payload.code)):
+        raise HTTPException(409, "Process code already exists.")
     proc = Process(**payload.model_dump())
     db.add(proc)
-    db.commit()
+    commit_master_changes(db)
     db.refresh(proc)
     return proc
 
@@ -338,7 +345,7 @@ def create_allocation(payload: AllocationCreate, db: Session = Depends(get_db)):
         existing.priority_rank = payload.priority_rank
         existing.is_active = True
         existing.version_id += 1
-        db.commit()
+        commit_master_changes(db)
         return db.scalar(
             select(EmployeeAllocation)
             .options(selectinload(EmployeeAllocation.brand_process_config))
@@ -352,7 +359,7 @@ def create_allocation(payload: AllocationCreate, db: Session = Depends(get_db)):
         priority_rank=payload.priority_rank,
     )
     db.add(alloc)
-    db.commit()
+    commit_master_changes(db)
     return db.scalar(
         select(EmployeeAllocation)
         .options(selectinload(EmployeeAllocation.brand_process_config))
@@ -372,7 +379,7 @@ def update_allocation(allocation_id: int, payload: AllocationUpdate, db: Session
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(alloc, k, v)
     alloc.version_id += 1
-    db.commit()
+    commit_master_changes(db)
     db.refresh(alloc)
     return alloc
 
@@ -388,6 +395,6 @@ def deactivate_allocation(allocation_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Allocation not found")
     alloc.is_active = False
     alloc.version_id += 1
-    db.commit()
+    commit_master_changes(db)
     db.refresh(alloc)
     return alloc

@@ -21,6 +21,8 @@ Run the suite against that database.
 docker compose run --rm --no-deps -e APP_ENV=test -e TEST_DATABASE_URL=postgresql+psycopg://rosterflow:rosterflow_local_dev@postgres:5432/rosterflow_test backend python -m pytest -v
 ```
 
+The workflow tests in `backend/tests/test_review_workflows.py` cover simulator weekly offs across repairs, absence cancellation on locked assignments, updates across multiple drafts, and editable sandboxes cloned from published schedules. They also check that creating a revision or sandbox during leave preserves the original assignment for cancellation.
+
 ## 2. Scheduling Benchmarks
 Run the built-in benchmark comparing `34 employees / 20 brands` vs `68 employees / 40 brands`:
 ```bash
@@ -32,8 +34,13 @@ docker compose exec backend python -m scripts.benchmark
 cd frontend
 npm run typecheck
 npm run lint
+npm test
 npm run build
 ```
+
+The Node tests load the frontend API client through Vite and mock browser downloads and HTTP responses. They cover workspace headers, CSV success and failure paths, and stale simulation handling.
+
+For a manual check, open the planner in a sandbox and export a CSV. Run a what-if simulation, change the date and confirm the old preview disappears. Switch to Shared Baseline to edit an employee or pod policy, then switch back to confirm that the previous sandbox is selected. Shared settings affect all draft rosters.
 
 ## 4. Docker Lifecycle Verification
 ```bash

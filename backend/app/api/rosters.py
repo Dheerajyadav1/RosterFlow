@@ -1,4 +1,3 @@
-from collections import defaultdict
 from datetime import date
 from typing import Any, Dict, List
 
@@ -30,18 +29,27 @@ from app.schemas.roster import (
 )
 from app.services.ai_explainer import explain_conflict_with_fallback
 from app.services.backup_service import apply_backup_replacement, recommend_backups
+from app.scheduling.validator_service import IndependentValidatorService
+from app.services.draft_service import revise_published_roster
 from app.services.roster_service import (
+    _entries_to_snapshots,
     export_roster_csv,
     generate_roster,
     load_scheduling_context,
     publish_roster,
-    revise_published_roster,
     update_roster_entry,
     validate_roster,
 )
 from app.services.simulation_service import apply_what_if_change, run_partial_repair, simulate_what_if
 
 router = APIRouter(prefix="/rosters", tags=["Rosters & Scheduling"])
+
+
+def _require_workspace_roster(db: Session, roster_id: int, workspace_id: str) -> Roster:
+    roster = db.scalar(select(Roster).where(Roster.id == roster_id, Roster.workspace_id == workspace_id))
+    if roster is None:
+        raise HTTPException(status_code=404, detail="Roster not found")
+    return roster
 
 
 @router.get("", response_model=List[RosterSummaryOut])
@@ -123,17 +131,8 @@ def get_coverage_analysis(
         raise HTTPException(status_code=404, detail="Roster not found")
 
     (
-        dates,
-        _,
-        cfg_specs,
-        _,
-        _,
-        holiday_set,
-        _,
-        _,
-        _,
-        _,
-        _,
+        dates, employees, cfg_specs, allocations, absences, holiday_set,
+        _, prior_work, prior_rest, pod_rules, company_rule,
     ) = load_scheduling_context(db, roster.month, workspace_id=workspace_id, roster_id=roster_id)
 
     entries = db.scalars(
@@ -142,11 +141,10 @@ def get_coverage_analysis(
         .where(RosterEntry.roster_id == roster_id)
     ).all()
 
-    actual_map: Dict[tuple, int] = defaultdict(int)
-    for ent in entries:
-        if ent.daily_status == "WORKING":
-            for al in ent.allocations:
-                actual_map[(al.brand_process_config_id, ent.work_date)] += 1
+    actual_map = IndependentValidatorService().validate(
+        dates, employees, cfg_specs, allocations, absences, holiday_set,
+        _entries_to_snapshots(entries), pod_rules, company_rule, prior_work, prior_rest,
+    ).eligible_staffing
 
     brand_map = {b.id: b for b in db.scalars(select(Brand)).all()}
     proc_map = {p.id: p for p in db.scalars(select(Process)).all()}
@@ -219,6 +217,7 @@ def api_publish_roster(
     db: Session = Depends(get_db),
 ):
     ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     return publish_roster(db, roster_id, expected_version_id=payload.expected_version_id)
 
 
@@ -229,6 +228,7 @@ def api_revise_roster(
     db: Session = Depends(get_db),
 ):
     ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     return revise_published_roster(db, roster_id)
 
 
@@ -241,6 +241,7 @@ def api_update_entry(
     db: Session = Depends(get_db),
 ):
     ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     entry, summary = update_roster_entry(
         db=db,
         roster_id=roster_id,
@@ -267,8 +268,11 @@ def api_list_conflicts(
     roster_id: int,
     include_resolved: bool = False,
     severity: str | None = None,
+    workspace_id: str = Depends(get_workspace_id),
     db: Session = Depends(get_db),
 ):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     stmt = select(RosterConflict).where(RosterConflict.roster_id == roster_id)
     if not include_resolved:
         stmt = stmt.where(RosterConflict.is_resolved.is_(False))
@@ -279,7 +283,14 @@ def api_list_conflicts(
 
 
 @router.get("/{roster_id}/conflicts/{conflict_id}/explain")
-def api_explain_conflict(roster_id: int, conflict_id: int, db: Session = Depends(get_db)):
+def api_explain_conflict(
+    roster_id: int,
+    conflict_id: int,
+    workspace_id: str = Depends(get_workspace_id),
+    db: Session = Depends(get_db),
+):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     conflict = db.scalar(
         select(RosterConflict).where(RosterConflict.id == conflict_id, RosterConflict.roster_id == roster_id)
     )
@@ -315,13 +326,23 @@ def api_recommend_backups(
     target_date: date,
     brand_id: int,
     process_id: int,
+    workspace_id: str = Depends(get_workspace_id),
     db: Session = Depends(get_db),
 ):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     return recommend_backups(db, roster_id=roster_id, target_date=target_date, brand_id=brand_id, process_id=process_id)
 
 
 @router.post("/{roster_id}/backups/apply")
-def api_apply_backup(roster_id: int, payload: ApplyBackupRequest, db: Session = Depends(get_db)):
+def api_apply_backup(
+    roster_id: int,
+    payload: ApplyBackupRequest,
+    workspace_id: str = Depends(get_workspace_id),
+    db: Session = Depends(get_db),
+):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     return apply_backup_replacement(
         db=db,
         roster_id=roster_id,
@@ -334,7 +355,14 @@ def api_apply_backup(roster_id: int, payload: ApplyBackupRequest, db: Session = 
 
 
 @router.post("/{roster_id}/simulate")
-async def api_simulate_what_if(roster_id: int, payload: WhatIfRequest, db: Session = Depends(get_db)):
+async def api_simulate_what_if(
+    roster_id: int,
+    payload: WhatIfRequest,
+    workspace_id: str = Depends(get_workspace_id),
+    db: Session = Depends(get_db),
+):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     return await run_in_threadpool(
         simulate_what_if,
         db=db,
@@ -346,7 +374,14 @@ async def api_simulate_what_if(roster_id: int, payload: WhatIfRequest, db: Sessi
 
 
 @router.post("/{roster_id}/simulate/apply")
-async def api_apply_what_if(roster_id: int, payload: ApplyWhatIfRequest, db: Session = Depends(get_db)):
+async def api_apply_what_if(
+    roster_id: int,
+    payload: ApplyWhatIfRequest,
+    workspace_id: str = Depends(get_workspace_id),
+    db: Session = Depends(get_db),
+):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     return await run_in_threadpool(
         apply_what_if_change,
         db=db,
@@ -354,11 +389,19 @@ async def api_apply_what_if(roster_id: int, payload: ApplyWhatIfRequest, db: Ses
         scenario_type=payload.scenario_type,
         params=payload.params,
         apply_partial_repair=payload.apply_partial_repair,
+        expected_version_id=payload.expected_version_id,
     )
 
 
 @router.post("/{roster_id}/partial-repair")
-async def api_partial_repair(roster_id: int, payload: PartialRepairRequest, db: Session = Depends(get_db)):
+async def api_partial_repair(
+    roster_id: int,
+    payload: PartialRepairRequest,
+    workspace_id: str = Depends(get_workspace_id),
+    db: Session = Depends(get_db),
+):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     dates_set = set(payload.target_dates) if payload.target_dates else None
     return await run_in_threadpool(run_partial_repair, db, roster_id=roster_id, target_dates=dates_set)
 
@@ -369,6 +412,8 @@ def api_audit_logs(
     workspace_id: str = Depends(get_workspace_id),
     db: Session = Depends(get_db),
 ):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     return db.scalars(
         select(RosterAuditLog)
         .where(
@@ -381,7 +426,13 @@ def api_audit_logs(
 
 
 @router.get("/{roster_id}/export/csv")
-def api_export_csv(roster_id: int, db: Session = Depends(get_db)):
+def api_export_csv(
+    roster_id: int,
+    workspace_id: str = Depends(get_workspace_id),
+    db: Session = Depends(get_db),
+):
+    ensure_workspace_initialized(db, workspace_id)
+    _require_workspace_roster(db, roster_id, workspace_id)
     csv_text = export_roster_csv(db, roster_id)
     return PlainTextResponse(
         content=csv_text,

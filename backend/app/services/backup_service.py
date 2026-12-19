@@ -6,12 +6,12 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.org import Brand, Employee, EmployeeAllocation, Pod, Process
+from app.models.org import Brand, Employee, Pod, Process
 from app.models.roster import ManualAssignmentLock, Roster, RosterAllocation, RosterEntry
 from app.models.rules import BrandProcessConfig
 from app.scheduling.calendar_service import is_shift_compatible
 from app.scheduling.policy_resolver import resolve_employee_policy
-from app.services.roster_service import load_scheduling_context, log_audit, validate_roster
+from app.services.roster_service import load_scheduling_context, lock_editable_roster, log_audit, validate_roster
 
 
 def recommend_backups(
@@ -20,6 +20,8 @@ def recommend_backups(
     target_date: date,
     brand_id: int,
     process_id: int,
+    *,
+    candidate_id: int | None = None,
 ) -> Dict[str, Any]:
     roster = db.scalar(select(Roster).where(Roster.id == roster_id))
     if roster is None:
@@ -46,6 +48,8 @@ def recommend_backups(
         pod_rules,
         company_default,
     ) = load_scheduling_context(db, roster.month, workspace_id=roster.workspace_id, roster_id=roster_id)
+    if target_date not in dates:
+        raise HTTPException(422, "Backup date must fall within the roster month.")
     emp_spec_map = {e.id: e for e in emp_specs}
     pod_map = {p.id: p.name for p in db.scalars(select(Pod)).all()}
     brand_map = {b.id: b.name for b in db.scalars(select(Brand)).all()}
@@ -68,18 +72,17 @@ def recommend_backups(
         if any(a.allocation_source == "BACKUP" for a in ent.allocations):
             backup_count_by_emp[ent.employee_id] += 1
 
-    exact_alloc_role: Dict[int, str] = {}
-    brand_familiar_emps: Set[int] = set()
-    for al in alloc_specs:
-        if al.brand_id == brand_id:
-            brand_familiar_emps.add(al.employee_id)
-            if al.brand_process_config_id == cfg.id:
-                exact_alloc_role[al.employee_id] = al.allocation_role
+    exact_alloc_role = {
+        al.employee_id: al.allocation_role for al in alloc_specs
+        if al.brand_process_config_id == cfg.id
+    }
 
     candidates: List[Dict[str, Any]] = []
     eliminated: List[Dict[str, str]] = []
 
     for e_id, emp in emp_spec_map.items():
+        if e_id not in exact_alloc_role or (candidate_id is not None and e_id != candidate_id):
+            continue
         policy = resolve_employee_policy(emp, pod_rules, company_default)
 
         if e_id in absent_emps_on_date:
@@ -106,7 +109,7 @@ def recommend_backups(
             eliminated.append({"employee_name": emp.name, "reason": "Mandatory fixed weekly-off day"})
             continue
 
-        current_units = ent.total_workload_units if (ent and ent.daily_status == "WORKING") else 0
+        current_units = sum(a.workload_units for a in ent.allocations) if ent else 0
         current_brands = (
             {a.brand_process_config.brand_id for a in ent.allocations if a.brand_process_config}
             if (ent and ent.daily_status == "WORKING")
@@ -162,9 +165,11 @@ def recommend_backups(
 
             streak = 0
             max_streak = 0
-            for w in combined_w:
+            target = len(t_seq) + dates.index(target_date)
+            for idx, w in enumerate(combined_w):
                 streak = streak + 1 if w else 0
-                max_streak = max(max_streak, streak)
+                if idx >= target and idx - streak < target:
+                    max_streak = max(max_streak, streak)
             if max_streak > policy.max_consecutive_working_days:
                 eliminated.append(
                     {
@@ -174,11 +179,11 @@ def recommend_backups(
                 )
                 continue
 
-            if policy.weekly_off_count > 0 and len(combined_r) >= 7:
+            if len(combined_r) >= 7:
                 violates_wo = any(
                     sum(combined_r[s : s + 7]) < policy.weekly_off_count
                     or sum(combined_w[s : s + 7]) > policy.max_working_days_per_week
-                    for s in range(0, len(combined_r) - 6)
+                    for s in range(max(0, target - 6), min(target + 1, len(combined_r) - 6))
                 )
                 if violates_wo:
                     eliminated.append(
@@ -189,22 +194,9 @@ def recommend_backups(
                     )
                     continue
 
-        is_authorized = e_id in exact_alloc_role or (emp.employee_type == "RELIEF" and emp.pod_id == cfg.brand.pod_id)
-        if not is_authorized:
-            continue
-
-        score = 0
-        reasons: List[str] = []
-        if e_id in exact_alloc_role:
-            role_lbl = exact_alloc_role[e_id]
-            score += 45 if role_lbl in ("PRIMARY", "SHARED") else 35
-            reasons.append(f"Authorized {role_lbl.lower()} allocation for {cfg.brand.name} {cfg.process.code}")
-        elif e_id in brand_familiar_emps:
-            score += 25
-            reasons.append(f"Familiar with {cfg.brand.name} (other process)")
-        else:
-            score += 10
-            reasons.append("Pod relief agent")
+        role_lbl = exact_alloc_role[e_id]
+        score = 45 if role_lbl in ("PRIMARY", "SHARED") else 35
+        reasons = [f"Authorized {role_lbl.lower()} allocation for {cfg.brand.name} {cfg.process.code}"]
 
         if emp.pod_id == cfg.brand.pod_id:
             score += 25
@@ -276,11 +268,7 @@ def apply_backup_replacement(
     candidate_employee_id: int,
     lock_assignment: bool = True,
 ) -> Dict[str, Any]:
-    roster = db.scalar(select(Roster).where(Roster.id == roster_id))
-    if roster is None:
-        raise HTTPException(status_code=404, detail="Roster not found")
-    if roster.status == "PUBLISHED":
-        raise HTTPException(status_code=409, detail="Cannot edit a published roster directly; create a revision first.")
+    roster = lock_editable_roster(db, roster_id)
 
     cfg = db.scalar(
         select(BrandProcessConfig).where(
@@ -295,26 +283,17 @@ def apply_backup_replacement(
     if emp is None:
         raise HTTPException(status_code=404, detail="Candidate employee not found")
 
-    alloc_rec = db.scalar(
-        select(EmployeeAllocation).where(
-            EmployeeAllocation.employee_id == candidate_employee_id,
-            EmployeeAllocation.brand_process_config_id == cfg.id,
-        )
+    if target_date.strftime("%Y-%m") != roster.month:
+        raise HTTPException(status_code=422, detail="Backup date must fall within the roster month.")
+
+    # Recheck eligibility before changing authorizations, entries or manual locks.
+    eligibility = recommend_backups(
+        db, roster_id, target_date, brand_id, process_id, candidate_id=candidate_employee_id,
     )
-    if alloc_rec is None:
-        db.add(
-            EmployeeAllocation(
-                employee_id=candidate_employee_id,
-                brand_process_config_id=cfg.id,
-                allocation_role="BACKUP",
-                priority_rank=3,
-                is_active=True,
-            )
-        )
-        db.flush()
-    elif not alloc_rec.is_active:
-        alloc_rec.is_active = True
-        db.flush()
+    if not eligibility["candidates"]:
+        rejected = eligibility["eliminated_sample"]
+        reason = rejected[0]["reason"] if rejected else "Employee is not eligible for this process"
+        raise HTTPException(status_code=409, detail=f"{reason}. Refresh backup recommendations.")
 
     entry = db.scalar(
         select(RosterEntry)

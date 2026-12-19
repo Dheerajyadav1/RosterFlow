@@ -84,14 +84,33 @@ def test_full_api_workflow_edits_backups_simulation_and_publish(client, db_sessi
     assert exp.status_code == 200
     assert "summary" in exp.json()
 
-    backups = client.get(
-        f"/api/rosters/{roster_id}/backups",
-        params={"target_date": "2027-01-14", "brand_id": aura.id, "process_id": aura_conflicts[0]["process_id"]},
-    ).json()
-    assert len(backups["candidates"]) >= 1
-    top_candidate_id = backups["candidates"][0]["employee_id"]
+    for index, ac in enumerate(aura_conflicts):
+        backups = client.get(
+            f"/api/rosters/{roster_id}/backups",
+            params={"target_date": "2027-01-14", "brand_id": aura.id, "process_id": ac["process_id"]},
+        ).json()
+        assert backups["candidates"], backups
+        candidate = backups["candidates"][0]
+        top_candidate_id = candidate["employee_id"]
 
-    for ac in aura_conflicts:
+        if index == 0:
+            # A capacity change after recommendation must invalidate a stale selection.
+            employee = db_session.get(Employee, top_candidate_id)
+            original_limit = employee.max_daily_workload_units
+            employee.max_daily_workload_units = candidate["projected_workload_units"] - 1
+            db_session.commit()
+            rejected = client.post(
+                f"/api/rosters/{roster_id}/backups/apply",
+                json={
+                    "target_date": "2027-01-14", "brand_id": aura.id,
+                    "process_id": ac["process_id"], "candidate_employee_id": top_candidate_id,
+                },
+            )
+            assert rejected.status_code == 409
+            assert "workload capacity" in rejected.json()["detail"]
+            employee.max_daily_workload_units = original_limit
+            db_session.commit()
+
         apply_res = client.post(
             f"/api/rosters/{roster_id}/backups/apply",
             json={
@@ -117,6 +136,12 @@ def test_full_api_workflow_edits_backups_simulation_and_publish(client, db_sessi
     )
     assert sim_res.status_code == 200
     sim_body = sim_res.json()
+    stale_preview = client.post(f"/api/rosters/{roster_id}/simulate/apply", json={
+        "scenario_type": "EMPLOYEE_LEAVE",
+        "params": {"employee_id": emp2.id, "start_date": "2027-01-16", "end_date": "2027-01-16"},
+        "expected_version_id": sim_body["version_id"] - 1,
+    })
+    assert stale_preview.status_code == 409
     assert sim_body["before"]["error_count"] == 0
     assert sim_body["after"]["error_count"] > 0
     assert sim_body["repaired_preview"]["error_count"] == 0
@@ -200,3 +225,40 @@ def test_isolated_reviewer_workspaces(client, db_session):
     assert reset_a.status_code == 200
     rosters_a = client.get("/api/rosters?month=2027-01", headers={"X-Workspace-Id": "sandbox-a"}).json()
     assert rosters_a[0]["summary_metrics"]["error_count"] == 0
+
+    # Cross-workspace isolation: sandbox-b must get 404 when accessing sandbox-a's roster_id
+    roster_a_id = rosters_a[0]["id"]
+    csv_url = f"/api/rosters/{roster_a_id}/export/csv"
+    own_export = client.get(csv_url, headers={"X-Workspace-Id": "sandbox-a"})
+    assert own_export.status_code == 200
+    assert "Employee Code" in own_export.text
+    assert client.get(csv_url).status_code == 404
+    assert client.get(f"/api/rosters/{roster_a_id}/conflicts", headers={"X-Workspace-Id": "sandbox-b"}).status_code == 404
+    assert client.get(f"/api/rosters/{roster_a_id}/export/csv", headers={"X-Workspace-Id": "sandbox-b"}).status_code == 404
+    assert client.post(
+        f"/api/rosters/{roster_a_id}/publish",
+        json={},
+        headers={"X-Workspace-Id": "sandbox-b"},
+    ).status_code == 404
+    assert client.post(
+        f"/api/rosters/{roster_a_id}/partial-repair",
+        json={},
+        headers={"X-Workspace-Id": "sandbox-b"},
+    ).status_code == 404
+
+    # Triggering a scenario twice must not duplicate absence rows
+    abs_before = len(client.get("/api/absences", headers={"X-Workspace-Id": "sandbox-a"}).json())
+    assert client.post("/api/demo/scenarios/single_resource_leave", headers={"X-Workspace-Id": "sandbox-a"}).status_code == 200
+    abs_after_1 = len(client.get("/api/absences", headers={"X-Workspace-Id": "sandbox-a"}).json())
+    assert client.post("/api/demo/scenarios/single_resource_leave", headers={"X-Workspace-Id": "sandbox-a"}).status_code == 200
+    abs_after_2 = len(client.get("/api/absences", headers={"X-Workspace-Id": "sandbox-a"}).json())
+    assert abs_after_1 == abs_before + 1
+    assert abs_after_2 == abs_after_1
+
+    # Scenario must refuse mutating a PUBLISHED roster directly (HTTP 409)
+    pub_default = client.post("/api/demo/reset", headers={"X-Workspace-Id": "sandbox-c"})
+    assert pub_default.status_code == 200
+    roster_c_id = client.get("/api/rosters?month=2027-01", headers={"X-Workspace-Id": "sandbox-c"}).json()[0]["id"]
+    assert client.post(f"/api/rosters/{roster_c_id}/publish", json={}, headers={"X-Workspace-Id": "sandbox-c"}).status_code == 200
+    blocked = client.post("/api/demo/scenarios/single_resource_leave", headers={"X-Workspace-Id": "sandbox-c"})
+    assert blocked.status_code == 409

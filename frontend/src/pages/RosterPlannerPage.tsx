@@ -131,12 +131,14 @@ export const RosterPlannerPage: React.FC = () => {
   const effectiveProcessId = selectedProcessId ?? processes[0]?.id ?? null;
   const effectiveEmployeeId = selectedEmployeeId ?? employees[0]?.id ?? null;
 
-  const runAction = async (label: string, fn: () => Promise<void>) => {
+  const readOnly = activeRoster?.status === "PUBLISHED" || activeRoster?.status === "ARCHIVED";
+
+  const runAction = async (label: string, fn: () => Promise<void>, refresh = true) => {
     setBusyAction(label);
     setFeedback(null);
     try {
       await fn();
-      await refreshAll();
+      if (refresh) await refreshAll();
     } catch (err) {
       setFeedback({ type: "err", msg: err instanceof Error ? err.message : `${label} failed` });
     } finally {
@@ -147,9 +149,10 @@ export const RosterPlannerPage: React.FC = () => {
   const handleGenerate = () =>
     runAction("generate", async () => {
       const res = await api.generateRoster({ month });
+      await refreshAll();
       setSelectedRosterId(res.roster.id);
       setFeedback({ type: "ok", msg: `Generated ${res.roster.name} via OR-Tools CP-SAT.` });
-    });
+    }, false);
 
   const handleValidate = () => {
     if (!activeRoster) return;
@@ -174,9 +177,10 @@ export const RosterPlannerPage: React.FC = () => {
     if (!activeRoster) return;
     return runAction("revise", async () => {
       const newRev = await api.reviseRoster(activeRoster.id);
+      await refreshAll();
       setSelectedRosterId(newRev.id);
       setFeedback({ type: "ok", msg: `Created editable draft Revision ${newRev.revision_number}.` });
-    });
+    }, false);
   };
 
   const renderMatrix = (rows: Employee[]) => (
@@ -325,13 +329,13 @@ export const RosterPlannerPage: React.FC = () => {
           </Button>
           {activeRoster && (
             <>
-              <Button size="sm" variant="outline" onClick={handleValidate} disabled={busyAction !== null}>
+              <Button size="sm" variant="outline" onClick={handleValidate} disabled={readOnly || busyAction !== null}>
                 <RefreshCw className="h-3.5 w-3.5" /> Validate
               </Button>
               <Button size="sm" variant="outline" onClick={() => setWhatIfOpen(true)}>
                 <FlaskConical className="h-3.5 w-3.5" /> What-If Simulator
               </Button>
-              {activeRoster.status === "PUBLISHED" ? (
+              {activeRoster.status === "ARCHIVED" ? <span className="text-xs text-slate-500">Archived (read-only)</span> : activeRoster.status === "PUBLISHED" ? (
                 <Button size="sm" variant="secondary" onClick={handleRevise} disabled={busyAction !== null}>
                   <GitBranch className="h-3.5 w-3.5" /> Create Draft Revision
                 </Button>
@@ -350,12 +354,14 @@ export const RosterPlannerPage: React.FC = () => {
                   <Send className="h-3.5 w-3.5" /> Publish
                 </Button>
               )}
-              <a
-                href={api.exportCsvUrl(activeRoster.id)}
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => runAction("CSV export", () => api.downloadCsv(activeRoster.id), false)}
                 className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> CSV
-              </a>
+                <Download className="h-3.5 w-3.5" /> {busyAction === "CSV export" ? "Exporting..." : "CSV"}
+              </button>
             </>
           )}
         </div>
@@ -734,7 +740,7 @@ export const RosterPlannerPage: React.FC = () => {
         open={editingEntry !== null}
         onClose={() => setEditingEntry(null)}
         rosterId={activeRoster?.id ?? 0}
-        isPublished={activeRoster?.status === "PUBLISHED"}
+        isPublished={readOnly}
         entry={editingEntry}
         employee={editingEmployee}
         brands={brands}
@@ -744,13 +750,14 @@ export const RosterPlannerPage: React.FC = () => {
         onSaved={refreshAll}
       />
 
-      {activeRoster && (
+      {activeRoster && whatIfOpen && (
         <WhatIfModal
+          key={activeRoster.id + "-" + activeRoster.version_id}
           open={whatIfOpen}
           onClose={() => setWhatIfOpen(false)}
           rosterId={activeRoster.id}
           month={activeRoster.month}
-          isPublished={activeRoster.status === "PUBLISHED"}
+          isPublished={readOnly}
           employees={employees}
           brands={brands}
           processes={processes}

@@ -29,17 +29,17 @@ export function getActiveWorkspaceId(): string {
 }
 
 export function setActiveWorkspaceId(wsId: string): void {
+  if (wsId !== "default") window.localStorage.setItem("rosterflow_last_sandbox", wsId);
   window.localStorage.setItem(WS_STORAGE_KEY, wsId);
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestResponse(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  headers.set("X-Workspace-Id", getActiveWorkspaceId());
+  if (init?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-      "X-Workspace-Id": getActiveWorkspaceId(),
-      ...(init?.headers || {}),
-    },
     ...init,
+    headers,
   });
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
@@ -53,10 +53,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(message);
   }
+  return res;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await requestResponse(path, init);
   return res.json() as Promise<T>;
 }
 
+export interface WeeklyRule {
+  id: number;
+  name: string;
+  min_offs_per_week: number;
+  max_working_days_per_week: number;
+  max_consecutive_working_days: number;
+  enforce_fixed_off: boolean;
+}
+
 export const api = {
+  listWeeklyRules: () => request<WeeklyRule[]>("/weekly-off-rules"),
+  updateWeeklyRule: (id: number, body: Partial<WeeklyRule>) =>
+    request<WeeklyRule>(`/weekly-off-rules/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  createProcess: (body: Partial<ProcessItem>) =>
+    request<ProcessItem>("/processes", { method: "POST", body: JSON.stringify(body) }),
   // System
   health: () => request<{ status: string; env: string }>("/health"),
   ready: () => request<{ status: string; database: string; ortools: string }>("/ready"),
@@ -82,6 +101,8 @@ export const api = {
   listAllocations: () => request<EmployeeAllocation[]>("/allocations"),
   createAllocation: (body: { employee_id: number; brand_id: number; process_id: number; allocation_role: string; priority_rank?: number }) =>
     request<EmployeeAllocation>("/allocations", { method: "POST", body: JSON.stringify(body) }),
+  updateAllocation: (id: number, body: Pick<EmployeeAllocation, "allocation_role" | "priority_rank">) =>
+    request<EmployeeAllocation>(`/allocations/${id}`, {method: "PATCH", body: JSON.stringify(body)}),
   deactivateAllocation: (id: number) => request<EmployeeAllocation>(`/allocations/${id}`, { method: "DELETE" }),
 
   // Rules, Holidays, Absences
@@ -159,7 +180,7 @@ export const api = {
 
   simulateWhatIf: (rosterId: number, body: { scenario_type: string; params: Record<string, unknown>; run_partial_repair?: boolean }) =>
     request<WhatIfResponse>(`/rosters/${rosterId}/simulate`, { method: "POST", body: JSON.stringify(body) }),
-  applyWhatIf: (rosterId: number, body: { scenario_type: string; params: Record<string, unknown>; apply_partial_repair?: boolean }) =>
+  applyWhatIf: (rosterId: number, body: { scenario_type: string; params: Record<string, unknown>; expected_version_id: number; apply_partial_repair?: boolean }) =>
     request(`/rosters/${rosterId}/simulate/apply`, { method: "POST", body: JSON.stringify(body) }),
 
   partialRepair: (rosterId: number, targetDates?: string[]) =>
@@ -169,7 +190,23 @@ export const api = {
     }),
 
   getAuditLogs: (rosterId: number) => request<AuditLog[]>(`/rosters/${rosterId}/audit-logs`),
-  exportCsvUrl: (rosterId: number) => `${API_BASE}/rosters/${rosterId}/export/csv`,
+  downloadCsv: async (rosterId: number) => {
+    const response = await requestResponse(`/rosters/${rosterId}/export/csv`);
+    if (!response.headers.get("Content-Type")?.startsWith("text/csv")) {
+      throw new Error("The server did not return a CSV file.");
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    try {
+      link.href = url;
+      link.download = `roster-${rosterId}.csv`;
+      document.body.appendChild(link);
+      link.click();
+    } finally {
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  },
 
   // Demo Scenarios
   triggerDemoScenario: (scenarioKey: string) =>

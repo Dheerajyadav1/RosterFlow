@@ -8,6 +8,20 @@ RosterFlow separates three distinct concepts that spreadsheet rosters often conf
 
 A key domain constraint is **brand-level grouping**: a dedicated single-resource employee covering `CS (4u) + ACC (2u) + NDR (2u)` on Brand A consumes **1 distinct brand** and **8 workload units**, not 3 conflicting shifts.
 
+### Weekly limits and backup assignments
+
+An explicit employee weekly-off count sets the working-day ceiling to seven minus that count. For example, an employee with one weekly off may work six days even if the pod normally caps work at five. Without an employee override, the stricter of the inherited working-day ceiling and the off quota applies. Consecutive-day limits and mandatory fixed days off still apply independently.
+
+The rolling working-day maximum applies even when the minimum off quota is zero. History includes at least six prior days and expands to the longest applicable consecutive-day limit. An employee contributes to coverage only when active, authorized for the process, available, compatible with the shift and free of mandatory fixed days off.
+
+A weekly off requested in the simulator is a hard constraint during preview. Applying it creates a manual lock in the selected revision, so later repairs preserve the day off. An existing conflicting lock must first be released in the planner.
+
+Leave and staffing overrides applied through the simulator revalidate all editable revisions for that workspace and month in the same transaction. Only the selected revision receives an optional repair. Published and archived schedules remain unchanged.
+
+Approved absence takes priority over a working lock. The solver excludes the absent employee and keeps the lock for reuse after cancellation. When leave is approved on a draft, the application records the prior assignment in its audit log. Cancellation restores the saved assignment if no overlapping approval remains. A new revision or sandbox inherits any saved assignment and suspended lock from its source, then applies current leave approvals. When no assignment was ever saved, as with leave seeded before the first solve, cancellation falls back to a weekly off and validation identifies any gaps for repair.
+
+Backup recommendations require an active employee allocation for the exact brand and process. Applying a backup never creates or reactivates a shared allocation. Recommendations apply to one process on one date. After each assignment, request fresh candidates for the next gap. The server checks eligibility again before saving and returns HTTP 409 if the employee no longer qualifies.
+
 ## 2. CP-SAT Variables & Hard Constraints
 For each active employee $e$, date $d$, and authorized `(brand b, process p)`:
 - $w_{e,d} \in \{0, 1\}$: employee $e$ works on date $d$.
@@ -17,7 +31,9 @@ For each active employee $e$, date $d$, and authorized `(brand b, process p)`:
 
 Hard constraints enforced by `RosterSolverService`:
 - **Absences:** Approved leave / comp-off / unavailability forces $w_{e,d} = 0$.
-- **Manual Locks & Partial Repair:** Locked or frozen dates fix $w_{e,d}$ and $c_{e,b,p,d}$ to their baseline values.
+- **Manual Locks & Partial Repair**
+
+  Unless an approved absence takes precedence, locked or frozen dates fix $w_{e,d}$ and $c_{e,b,p,d}$ to their baseline values.
 - **Closed Processes:** If $\text{req}_{b,p,d} = 0$, $c_{e,b,p,d} = 0$.
 - **Work Coupling:** $c_{e,b,p,d} \le w_{e,d}$ and $\sum_{b,p} c_{e,b,p,d} \ge w_{e,d}$.
 - **Brand & Workload Capacity:** $\sum_b wb_{e,b,d} \le \text{max\_brands}_e$ and $\sum_{b,p} c_{e,b,p,d} \cdot \text{units}_{b,p} \le \text{max\_units}_e$.

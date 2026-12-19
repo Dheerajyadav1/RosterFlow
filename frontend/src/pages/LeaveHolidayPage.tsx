@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import { Badge, Button, Card, Modal } from "@/components/ui/primitives";
+import { ActionForm, Badge, Button, Card, Modal } from "@/components/ui/primitives";
 import { useRosterContext } from "@/hooks/useRosterContext";
 import { api } from "@/services/api";
 
@@ -157,7 +157,7 @@ export const LeaveHolidayPage: React.FC = () => {
       </div>
 
       <Modal open={leaveModal} onClose={() => setLeaveModal(false)} title="Log Employee Leave / Comp-Off">
-        <form onSubmit={handleCreateAbsence} className="space-y-3 text-xs">
+        <ActionForm onSubmit={handleCreateAbsence} className="space-y-3 text-xs">
           <div>
             <label className="font-semibold text-slate-600">Employee</label>
             <select value={empId} onChange={(e) => setEmpId(Number(e.target.value))} className="mt-1 h-8 w-full rounded border border-slate-300 bg-white px-2">
@@ -173,7 +173,7 @@ export const LeaveHolidayPage: React.FC = () => {
             </div>
             <div>
               <label className="font-semibold text-slate-600">End Date</label>
-              <input type="date" required value={endDate} onChange={(e) => setEndDate(e.target.value)} className="mt-1 h-8 w-full rounded border border-slate-300 px-2" />
+              <input type="date" required min={startDate} value={endDate} onChange={(e) => setEndDate(e.target.value)} className="mt-1 h-8 w-full rounded border border-slate-300 px-2" />
             </div>
           </div>
           <div>
@@ -192,11 +192,11 @@ export const LeaveHolidayPage: React.FC = () => {
             <Button type="button" variant="outline" onClick={() => setLeaveModal(false)}>Cancel</Button>
             <Button type="submit">Approve & Revalidate</Button>
           </div>
-        </form>
+        </ActionForm>
       </Modal>
 
       <Modal open={holModal} onClose={() => setHolModal(false)} title="Add Public Holiday">
-        <form onSubmit={handleCreateHoliday} className="space-y-3 text-xs">
+        <ActionForm onSubmit={handleCreateHoliday} className="space-y-3 text-xs">
           <div>
             <label className="font-semibold text-slate-600">Date</label>
             <input type="date" required value={holDate} onChange={(e) => setHolDate(e.target.value)} className="mt-1 h-8 w-full rounded border border-slate-300 px-2" />
@@ -209,7 +209,7 @@ export const LeaveHolidayPage: React.FC = () => {
             <Button type="button" variant="outline" onClick={() => setHolModal(false)}>Cancel</Button>
             <Button type="submit">Save Holiday</Button>
           </div>
-        </form>
+        </ActionForm>
       </Modal>
     </div>
   );

@@ -88,6 +88,8 @@ class RosterSolverService:
         for lk in data.locks:
             if lk.lock_date in date_to_idx:
                 d_i = date_to_idx[lk.lock_date]
+                if (lk.employee_id, d_i) in absence_lookup:
+                    continue
                 for c_id in lk.locked_config_ids:
                     locked_cfg_dates.add((c_id, d_i))
 
@@ -112,7 +114,8 @@ class RosterSolverService:
                     model.Add(w_var + r_var == 1)
 
                 is_absent = (e_id, d_idx) in absence_lookup
-                lock_info = lock_lookup.get((e_id, d_idx))
+                # An approved absence suspends the assignment without deleting its lock.
+                lock_info = None if is_absent else lock_lookup.get((e_id, d_idx))
                 is_frozen = d in data.frozen_dates
                 baseline = data.baseline_entries.get((e_id, d))
 
@@ -178,7 +181,7 @@ class RosterSolverService:
                 elif policy.enforce_fixed_off and emp.fixed_off_day is not None and d.weekday() == emp.fixed_off_day:
                     model.Add(w_var == 0)
                     model.Add(r_var == 1)
-                elif not data.baseline_entries and emp.employee_type == "PRIMARY" and c_ids:
+                elif baseline is None and emp.employee_type == "PRIMARY" and c_ids:
                     # Domain warm-start hint for primary specialists
                     off_hint = (emp.preferred_off_days[0] if emp.preferred_off_days else (e_id % 7))
                     hint_work = 0 if d.weekday() == off_hint else 1
@@ -199,7 +202,7 @@ class RosterSolverService:
                 rest_off[(e_id, idx)] for idx in range(num_days)
             ]
 
-            if policy.weekly_off_count > 0 and len(combined_rest) >= 7:
+            if len(combined_rest) >= 7:
                 for start in range(0, len(combined_rest) - 6):
                     if start + 7 > t_len:
                         model.Add(sum(combined_rest[start : start + 7]) >= policy.weekly_off_count)
@@ -245,7 +248,7 @@ class RosterSolverService:
                 c_ids = emp_cfgs.get(e_id, [])
                 for d_idx, d in enumerate(dates):
                     base = data.baseline_entries.get((e_id, d))
-                    if base is None:
+                    if base is None or d in data.frozen_dates:
                         continue
                     was_w = 1 if base.daily_status == "WORKING" else 0
                     dw = model.NewBoolVar(f"dw_{e_id}_{d_idx}")
@@ -299,6 +302,7 @@ class RosterSolverService:
             )
 
         # Snapshot valid solution immediately so subsequent timeouts NEVER lose valid values
+        stage1_status = status
         best_status = status
         best_obj = float(solver.ObjectiveValue())
         best_w = {k: solver.Value(v) for k, v in work_day.items()}
@@ -337,16 +341,17 @@ class RosterSolverService:
                 model.Add(repair_expr <= int(solver.Value(repair_expr)))
 
         # Stage 3: Backup minimization -> Preferred offs -> Linear Fairness
+        stage3_status: Optional[int] = None
         rem = total_budget - (time.perf_counter() - start_time)
         if rem > 0.4:
             fairness_terms: List[cp_model.IntVar] = []
-            target_work = max(1, (num_days * 6) // 7)
-            target_off = max(1, num_days - target_work)
             sunday_indices = [i for i, d in enumerate(dates) if d.weekday() == 6]
             target_sun = max(0, len(sunday_indices) // 2)
             for emp in active_employees:
                 if not emp_cfgs.get(emp.id):
                     continue
+                policy = resolve_employee_policy(emp, data.pod_rules, data.company_default_rule)
+                target_off = max(0, (num_days * policy.weekly_off_count + 6) // 7)
                 off_sum = sum(rest_off[(emp.id, d_idx)] for d_idx in range(num_days))
                 dev_off = model.NewIntVar(0, num_days, f"dev_off_{emp.id}")
                 model.Add(off_sum - target_off <= dev_off)
@@ -363,6 +368,7 @@ class RosterSolverService:
             apply_best_hints()
             model.Minimize(backup_expr * 10000 + pref_expr * 200 + fairness_expr * 10)
             st3 = run_stage(min(2.5, rem))
+            stage3_status = st3
             if st3 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 best_status = st3
                 best_obj = float(solver.ObjectiveValue())
@@ -402,15 +408,15 @@ class RosterSolverService:
                             total_units += cfg.workload_units
                     daily_status = "WORKING"
                 else:
-                    if lock_info is not None:
-                        daily_status = lock_info[0]
-                    elif (e_id, d_idx) in absence_lookup:
+                    if (e_id, d_idx) in absence_lookup:
                         ab_type = absence_lookup[(e_id, d_idx)]
                         daily_status = (
                             "COMP_OFF"
                             if ab_type == "APPROVED_COMP_OFF"
                             else ("PLANNED_LEAVE" if ab_type == "PLANNED_LEAVE" else "UNAVAILABLE")
                         )
+                    elif lock_info is not None:
+                        daily_status = lock_info[0]
                     elif not is_rest and emp.employee_type == "RELIEF":
                         daily_status = "STANDBY"
                     else:
@@ -443,11 +449,15 @@ class RosterSolverService:
                     )
                 )
 
+        stage_note = f"Stage 1 coverage={STATUS_MAP.get(stage1_status, 'UNKNOWN')}"
+        if stage3_status is not None:
+            stage_note += f", Stage 3 soft={STATUS_MAP.get(stage3_status, 'UNKNOWN')}"
+
         return SolverOutput(
             solver_status=STATUS_MAP.get(best_status, "UNKNOWN"),
             duration_ms=elapsed_ms,
             objective_value=best_obj,
             entries=entries,
             unmet_demands=unmet_demands,
-            notes=f"Solved {len(active_employees)} employees across {num_days} days; unmet slots={len(unmet_demands)}.",
+            notes=f"Solved {len(active_employees)} employees across {num_days} days; unmet slots={len(unmet_demands)}; {stage_note}.",
         )

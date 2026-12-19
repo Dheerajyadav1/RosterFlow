@@ -1,13 +1,11 @@
-from datetime import timedelta
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
-from app.core.workspace import ensure_workspace_initialized, get_workspace_id
+from app.core.workspace import ensure_workspace_initialized, get_workspace_id, require_shared_editor
 from app.database.session import get_db
-from app.models.roster import Roster, RosterEntry
 from app.models.rules import (
     BrandProcessConfig,
     CoverageOverride,
@@ -29,45 +27,18 @@ from app.schemas.org_rules import (
     WeeklyOffRuleOut,
     WeeklyOffRuleUpdate,
 )
-from app.services.roster_service import log_audit, validate_roster
+from app.services.draft_service import lock_active_drafts, refresh_drafts
+from app.services.roster_service import commit_master_changes, log_audit
 
 router = APIRouter(tags=["Operating Rules, Holidays & Absences"])
 
 
 def _revalidate_active_drafts(
-    db: Session,
-    workspace_id: str = "default",
-    sync_absence: EmployeeAbsence | None = None,
+    db: Session, workspace_id: str, sync_absence: EmployeeAbsence | None = None,
 ) -> None:
-    drafts = db.scalars(
-        select(Roster).where(
-            Roster.workspace_id == workspace_id,
-            Roster.status.in_(["DRAFT", "VALIDATED"]),
-        )
-    ).all()
-    for roster in drafts:
-        if sync_absence is not None and sync_absence.status == "APPROVED":
-            cur = sync_absence.start_date
-            while cur <= sync_absence.end_date:
-                ent = db.scalar(
-                    select(RosterEntry)
-                    .options(selectinload(RosterEntry.allocations))
-                    .where(
-                        RosterEntry.roster_id == roster.id,
-                        RosterEntry.employee_id == sync_absence.employee_id,
-                        RosterEntry.work_date == cur,
-                    )
-                )
-                if ent is not None and ent.daily_status in ("WORKING", "STANDBY"):
-                    ent.daily_status = (
-                        "COMP_OFF" if sync_absence.absence_type == "APPROVED_COMP_OFF" else "PLANNED_LEAVE"
-                    )
-                    ent.total_workload_units = 0
-                    ent.allocations.clear()
-                    ent.version_id += 1
-                cur += timedelta(days=1)
-        db.flush()
-        validate_roster(db, roster.id)
+    drafts = lock_active_drafts(db, workspace_id)
+    refresh_drafts(db, drafts, [sync_absence] if sync_absence else [])
+    db.commit()
 
 
 # --- Brand Process Configs ---
@@ -82,7 +53,7 @@ def list_configs(brand_id: int | None = None, db: Session = Depends(get_db)):
 @router.post("/brand-process-configs", response_model=BrandProcessConfigOut, status_code=201)
 def create_config(
     payload: BrandProcessConfigCreate,
-    workspace_id: str = Depends(get_workspace_id),
+    workspace_id: str = Depends(require_shared_editor),
     db: Session = Depends(get_db),
 ):
     ensure_workspace_initialized(db, workspace_id)
@@ -97,15 +68,13 @@ def create_config(
             setattr(existing, k, v)
         existing.is_active = True
         existing.version_id += 1
-        db.commit()
-        _revalidate_active_drafts(db, workspace_id=workspace_id)
+        commit_master_changes(db)
         db.refresh(existing)
         return existing
 
     cfg = BrandProcessConfig(**payload.model_dump())
     db.add(cfg)
-    db.commit()
-    _revalidate_active_drafts(db, workspace_id=workspace_id)
+    commit_master_changes(db)
     db.refresh(cfg)
     return cfg
 
@@ -114,7 +83,7 @@ def create_config(
 def update_config(
     config_id: int,
     payload: BrandProcessConfigUpdate,
-    workspace_id: str = Depends(get_workspace_id),
+    workspace_id: str = Depends(require_shared_editor),
     db: Session = Depends(get_db),
 ):
     ensure_workspace_initialized(db, workspace_id)
@@ -124,8 +93,7 @@ def update_config(
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(cfg, k, v)
     cfg.version_id += 1
-    db.commit()
-    _revalidate_active_drafts(db, workspace_id=workspace_id)
+    commit_master_changes(db)
     db.refresh(cfg)
     return cfg
 
@@ -158,13 +126,11 @@ def create_override(
     if existing is not None:
         existing.min_coverage = payload.min_coverage
         existing.reason = payload.reason
-        db.commit()
         _revalidate_active_drafts(db, workspace_id=workspace_id)
         db.refresh(existing)
         return existing
     ov = CoverageOverride(workspace_id=workspace_id, **payload.model_dump())
     db.add(ov)
-    db.commit()
     _revalidate_active_drafts(db, workspace_id=workspace_id)
     db.refresh(ov)
     return ov
@@ -186,7 +152,6 @@ def delete_override(
     if not ov:
         raise HTTPException(status_code=404, detail="Override not found")
     db.delete(ov)
-    db.commit()
     _revalidate_active_drafts(db, workspace_id=workspace_id)
     return {"deleted": override_id}
 
@@ -219,13 +184,11 @@ def create_holiday(
         existing.name = payload.name
         existing.region = payload.region
         existing.is_active = True
-        db.commit()
         _revalidate_active_drafts(db, workspace_id=workspace_id)
         db.refresh(existing)
         return existing
     hol = PublicHoliday(workspace_id=workspace_id, **payload.model_dump())
     db.add(hol)
-    db.commit()
     _revalidate_active_drafts(db, workspace_id=workspace_id)
     db.refresh(hol)
     return hol
@@ -244,7 +207,6 @@ def delete_holiday(
     if not hol:
         raise HTTPException(status_code=404, detail="Holiday not found")
     hol.is_active = False
-    db.commit()
     _revalidate_active_drafts(db, workspace_id=workspace_id)
     return {"deactivated": holiday_id}
 
@@ -288,9 +250,10 @@ def create_absence(
         payload.model_dump(mode="json"),
         workspace_id=workspace_id,
     )
-    db.commit()
     if ab.status == "APPROVED":
         _revalidate_active_drafts(db, workspace_id=workspace_id, sync_absence=ab)
+    else:
+        db.commit()
     db.refresh(ab)
     return ab
 
@@ -311,12 +274,15 @@ def update_absence(
     )
     if not ab:
         raise HTTPException(status_code=404, detail="Absence not found")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    was_approved = ab.status == "APPROVED"
+    for k, v in payload.model_dump(exclude_unset=True, exclude_none=True).items():
         setattr(ab, k, v)
     ab.version_id += 1
     log_audit(db, None, "UPDATE_ABSENCE", "EmployeeAbsence", ab.id, {"status": ab.status}, workspace_id=workspace_id)
-    db.commit()
-    _revalidate_active_drafts(db, workspace_id=workspace_id, sync_absence=ab if ab.status == "APPROVED" else None)
+    if was_approved or ab.status == "APPROVED":
+        _revalidate_active_drafts(db, workspace_id=workspace_id, sync_absence=ab)
+    else:
+        db.commit()
     db.refresh(ab)
     return ab
 
@@ -331,7 +297,7 @@ def list_weekly_off_rules(db: Session = Depends(get_db)):
 def update_weekly_off_rule(
     rule_id: int,
     payload: WeeklyOffRuleUpdate,
-    workspace_id: str = Depends(get_workspace_id),
+    workspace_id: str = Depends(require_shared_editor),
     db: Session = Depends(get_db),
 ):
     ensure_workspace_initialized(db, workspace_id)
@@ -340,7 +306,6 @@ def update_weekly_off_rule(
         raise HTTPException(status_code=404, detail="Weekly off rule not found")
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(rule, k, v)
-    db.commit()
-    _revalidate_active_drafts(db, workspace_id=workspace_id)
+    commit_master_changes(db)
     db.refresh(rule)
     return rule

@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
-import { Badge, Button, Card, Modal } from "@/components/ui/primitives";
+import { ActionForm, Badge, Button, Card, Modal } from "@/components/ui/primitives";
 import { useRosterContext } from "@/hooks/useRosterContext";
-import { api } from "@/services/api";
+import { api, getActiveWorkspaceId } from "@/services/api";
 
 export const BrandsProcessesPage: React.FC = () => {
+  const shared = getActiveWorkspaceId() === "default";
   const { brands, processes, configs, pods, refreshAll } = useRosterContext();
+  const [processModal, setProcessModal] = useState(false);
+  const [message, setMessage] = useState("");
   const [brandModal, setBrandModal] = useState(false);
   const [ruleModal, setRuleModal] = useState(false);
   const [overrideModal, setOverrideModal] = useState(false);
@@ -19,6 +22,7 @@ export const BrandsProcessesPage: React.FC = () => {
   const [rBrand, setRBrand] = useState<number>(brands[0]?.id ?? 1);
   const [rProc, setRProc] = useState<number>(processes[0]?.id ?? 1);
   const [rCal, setRCal] = useState("365_DAYS");
+  const [weekdays, setWeekdays] = useState([0, 1, 2, 3, 4]);
   const [rMinCov, setRMinCov] = useState(1);
   const [rShift, setRShift] = useState("DAY");
 
@@ -42,16 +46,27 @@ export const BrandsProcessesPage: React.FC = () => {
     await refreshAll();
   };
 
+  const loadRule = (brand: number, process: number) => {
+    const current = configs.find(c => c.brand_id === brand && c.process_id === process);
+    setRBrand(brand);
+    setRProc(process);
+    setRCal(current?.calendar_type ?? "365_DAYS");
+    setRMinCov(current?.min_coverage_default ?? 1);
+    setRShift(current?.required_shift_type ?? "DAY");
+    setWeekdays(current?.active_weekdays ?? [0, 1, 2, 3, 4]);
+  };
+
   const handleSaveRule = async (e: React.FormEvent) => {
     e.preventDefault();
     await api.upsertConfig({
       brand_id: rBrand,
       process_id: rProc,
       calendar_type: rCal as "365_DAYS",
-      active_weekdays: rCal === "MON_SAT_EXCEPT_HOLIDAYS" ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6],
+      active_weekdays: rCal === "CUSTOM_DAYS" ? weekdays : rCal === "MON_SAT_EXCEPT_HOLIDAYS" ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6],
       min_coverage_default: rMinCov,
       required_shift_type: rShift as "DAY",
-      workload_units: procMap.get(rProc)?.default_workload_units ?? 2,
+      workload_units: configs.find(c => c.brand_id === rBrand && c.process_id === rProc)?.workload_units
+        ?? procMap.get(rProc)?.default_workload_units ?? 2,
     });
     setRuleModal(false);
     await refreshAll();
@@ -80,14 +95,15 @@ export const BrandsProcessesPage: React.FC = () => {
             Configure brand-process operating calendars, minimum daily staffing, and date-specific flash-sale overrides.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {shared && <Button size="sm" variant="outline" onClick={() => {setMessage(""); setProcessModal(true);}}>Add Process</Button>}
           <Button size="sm" variant="outline" onClick={() => setOverrideModal(true)}>
             <Plus className="h-3.5 w-3.5" /> Date Override
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setRuleModal(true)}>
+          <Button size="sm" variant="outline" disabled={!shared} onClick={() => {loadRule(rBrand, rProc); setRuleModal(true);}}>
             <Plus className="h-3.5 w-3.5" /> Process Rule
           </Button>
-          <Button size="sm" onClick={() => setBrandModal(true)}>
+          <Button size="sm" disabled={!shared} onClick={() => setBrandModal(true)}>
             <Plus className="h-3.5 w-3.5" /> Add Brand
           </Button>
         </div>
@@ -180,8 +196,35 @@ export const BrandsProcessesPage: React.FC = () => {
         </div>
       </Card>
 
+      <Modal open={processModal} title="Add process" onClose={() => setProcessModal(false)}>
+        <form className="grid gap-3 text-sm [&_input]:block [&_input]:w-full [&_input]:rounded [&_input]:border [&_input]:p-2"
+          onSubmit={async event => {
+            event.preventDefault();
+            const values = new FormData(event.currentTarget);
+            try {
+              const process = await api.createProcess({
+                code: String(values.get("code")).trim().toUpperCase(),
+                name: String(values.get("name")).trim(),
+                default_workload_units: Number(values.get("units")),
+              });
+              await refreshAll();
+              setProcessModal(false);
+              loadRule(rBrand, process.id);
+              setRuleModal(true);
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : "Unable to create process");
+            }
+          }}>
+          <label>Code<input name="code" required minLength={2} maxLength={32} /></label>
+          <label>Process name<input name="name" required minLength={2} maxLength={120} /></label>
+          <label>Workload units<input name="units" required type="number" min={1} max={20} defaultValue={2} /></label>
+          {message && <p role="alert" className="text-rose-700">{message}</p>}
+          <Button type="submit">Create and configure</Button>
+        </form>
+      </Modal>
+
       <Modal open={brandModal} onClose={() => setBrandModal(false)} title="Add D2C Brand">
-        <form onSubmit={handleCreateBrand} className="space-y-3 text-xs">
+        <ActionForm onSubmit={handleCreateBrand} className="space-y-3 text-xs">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="font-semibold text-slate-600">Code</label>
@@ -212,15 +255,15 @@ export const BrandsProcessesPage: React.FC = () => {
             <Button type="button" variant="outline" onClick={() => setBrandModal(false)}>Cancel</Button>
             <Button type="submit">Create Brand</Button>
           </div>
-        </form>
+        </ActionForm>
       </Modal>
 
       <Modal open={ruleModal} onClose={() => setRuleModal(false)} title="Configure Brand-Process Calendar Rule">
-        <form onSubmit={handleSaveRule} className="space-y-3 text-xs">
+        <ActionForm onSubmit={handleSaveRule} className="space-y-3 text-xs">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="font-semibold text-slate-600">Brand</label>
-              <select value={rBrand} onChange={(e) => setRBrand(Number(e.target.value))} className="mt-1 h-8 w-full rounded border border-slate-300 bg-white px-2">
+              <select value={rBrand} onChange={(e) => loadRule(Number(e.target.value), rProc)} className="mt-1 h-8 w-full rounded border border-slate-300 bg-white px-2">
                 {brands.map((b) => (
                   <option key={b.id} value={b.id}>{b.name}</option>
                 ))}
@@ -228,7 +271,7 @@ export const BrandsProcessesPage: React.FC = () => {
             </div>
             <div>
               <label className="font-semibold text-slate-600">Process</label>
-              <select value={rProc} onChange={(e) => setRProc(Number(e.target.value))} className="mt-1 h-8 w-full rounded border border-slate-300 bg-white px-2">
+              <select value={rProc} onChange={(e) => loadRule(rBrand, Number(e.target.value))} className="mt-1 h-8 w-full rounded border border-slate-300 bg-white px-2">
                 {processes.map((p) => (
                   <option key={p.id} value={p.id}>{p.code} — {p.name}</option>
                 ))}
@@ -237,12 +280,18 @@ export const BrandsProcessesPage: React.FC = () => {
             <div>
               <label className="font-semibold text-slate-600">Operating Calendar</label>
               <select value={rCal} onChange={(e) => setRCal(e.target.value)} className="mt-1 h-8 w-full rounded border border-slate-300 bg-white px-2">
+                <option value="CUSTOM_DAYS">Custom weekdays except holidays</option>
                 <option value="365_DAYS">365_DAYS (Incl. Sun & Holidays)</option>
                 <option value="ALL_EXCEPT_HOLIDAYS">ALL_EXCEPT_HOLIDAYS</option>
                 <option value="MON_SAT_EXCEPT_HOLIDAYS">MON_SAT_EXCEPT_HOLIDAYS</option>
               </select>
             </div>
             <div>
+              {rCal === "CUSTOM_DAYS" && <div className="mb-3 flex flex-wrap gap-2">
+                {["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((day, i) =>
+                  <label key={day}><input type="checkbox" checked={weekdays.includes(i)}
+                    onChange={e => setWeekdays(e.target.checked ? [...weekdays, i] : weekdays.filter(d => d !== i))} /> {day}</label>)}
+              </div>}
               <label className="font-semibold text-slate-600">Min Daily Staffing</label>
               <input type="number" min={0} max={20} value={rMinCov} onChange={(e) => setRMinCov(Number(e.target.value))} className="mt-1 h-8 w-full rounded border border-slate-300 px-2.5" />
             </div>
@@ -257,13 +306,13 @@ export const BrandsProcessesPage: React.FC = () => {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={() => setRuleModal(false)}>Cancel</Button>
-            <Button type="submit">Save Rule</Button>
+            <Button type="submit" disabled={rCal === "CUSTOM_DAYS" && !weekdays.length}>Save Rule</Button>
           </div>
-        </form>
+        </ActionForm>
       </Modal>
 
       <Modal open={overrideModal} onClose={() => setOverrideModal(false)} title="Add Date-Specific Coverage Override">
-        <form onSubmit={handleSaveOverride} className="space-y-3 text-xs">
+        <ActionForm onSubmit={handleSaveOverride} className="space-y-3 text-xs">
           <div>
             <label className="font-semibold text-slate-600">Brand & Process</label>
             <select value={ovCfg} onChange={(e) => setOvCfg(Number(e.target.value))} className="mt-1 h-8 w-full rounded border border-slate-300 bg-white px-2">
@@ -292,7 +341,7 @@ export const BrandsProcessesPage: React.FC = () => {
             <Button type="button" variant="outline" onClick={() => setOverrideModal(false)}>Cancel</Button>
             <Button type="submit">Save Override</Button>
           </div>
-        </form>
+        </ActionForm>
       </Modal>
     </div>
   );

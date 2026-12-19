@@ -118,3 +118,32 @@ export const Drawer: React.FC<{
     </div>
   );
 };
+
+export const ActionForm: React.FC<{
+  onSubmit: (event: React.FormEvent<HTMLFormElement>) => Promise<void>;
+  className?: string;
+  children: React.ReactNode;
+}> = ({ onSubmit, className, children }) => {
+  const [error, setError] = React.useState("");
+  const [pending, setPending] = React.useState(false);
+  return (
+    <form onSubmit={async event => {
+      event.preventDefault();
+      if (pending) return;
+      setError("");
+      setPending(true);
+      try {
+        await onSubmit(event);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unable to save changes.");
+      } finally {
+        setPending(false);
+      }
+    }}>
+      <fieldset className={className} disabled={pending}>
+        {error && <p role="alert" className="rounded bg-rose-50 p-2 text-rose-700">{error}</p>}
+        {children}
+      </fieldset>
+    </form>
+  );
+};

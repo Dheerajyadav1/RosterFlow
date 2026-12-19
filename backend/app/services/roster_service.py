@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
@@ -27,10 +27,12 @@ from app.models.rules import (
     WeeklyOffRule,
 )
 from app.scheduling.calendar_service import parse_month_dates, prior_month_trailing_dates
+from app.scheduling.policy_resolver import resolve_employee_policy
 from app.scheduling.solver_service import RosterSolverService
 from app.scheduling.types import (
     AbsenceSpec,
     AllocationSpec,
+    BaselineEntrySpec,
     CalendarConfigSpec,
     EmployeeSpec,
     ManualLockSpec,
@@ -211,7 +213,7 @@ def load_scheduling_context(
             EmployeeAbsence.status == "APPROVED",
             EmployeeAbsence.start_date <= end_d,
             EmployeeAbsence.end_date >= start_d,
-        )
+        ).order_by(EmployeeAbsence.id)
     ).all()
     absence_specs = [
         AbsenceSpec(
@@ -272,7 +274,12 @@ def load_scheduling_context(
                 )
             )
 
-    trailing_dates = prior_month_trailing_dates(month, count=6)
+    # A rolling week needs six preceding days. Longer streak limits need more.
+    lookback = max([6] + [
+        resolve_employee_policy(emp, pod_rules, company_default).max_consecutive_working_days
+        for emp in emp_specs
+    ])
+    trailing_dates = prior_month_trailing_dates(month, count=lookback)
     prev_month_str = trailing_dates[0].strftime("%Y-%m")
     trailing_working: Dict[int, List[bool]] = {}
     trailing_off_rest: Dict[int, List[bool]] = {}
@@ -283,7 +290,7 @@ def load_scheduling_context(
             Roster.month == prev_month_str,
             Roster.status.in_(["PUBLISHED", "VALIDATED", "DRAFT"]),
         )
-        .order_by(Roster.status == "PUBLISHED", Roster.revision_number.desc())
+        .order_by((Roster.status == "PUBLISHED").desc(), Roster.revision_number.desc())
     )
     if prev_roster is not None:
         prev_entries = db.scalars(
@@ -422,10 +429,34 @@ def sync_conflicts_and_metrics(
     }
 
 
-def validate_roster(db: Session, roster_id: int, update_status: bool = True) -> Tuple[Roster, ValidationSummary]:
-    roster = db.scalar(select(Roster).where(Roster.id == roster_id))
+def _lock_month(db: Session, workspace_id: str, month: str) -> None:
+    # Coordinate revision numbers and publication across API workers.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                   {"key": f"roster:{workspace_id}:{month}"})
+
+
+def lock_roster_month(db: Session, roster_id: int) -> None:
+    key = db.execute(select(Roster.workspace_id, Roster.month).where(Roster.id == roster_id)).first()
+    if key is None:
+        raise HTTPException(404, "Roster not found")
+    _lock_month(db, key.workspace_id, key.month)
+
+
+def lock_editable_roster(db: Session, roster_id: int) -> Roster:
+    roster = db.scalar(
+        select(Roster).where(Roster.id == roster_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if roster is None:
         raise HTTPException(status_code=404, detail="Roster not found")
+    if roster.status not in ("DRAFT", "VALIDATED"):
+        raise HTTPException(status_code=409, detail="Published and archived rosters are read-only. Create a revision first.")
+    return roster
+
+
+def validate_roster(db: Session, roster_id: int, update_status: bool = True, *, commit: bool = True) -> Tuple[Roster, ValidationSummary]:
+    roster = lock_editable_roster(db, roster_id)
 
     (
         dates,
@@ -487,9 +518,24 @@ def validate_roster(db: Session, roster_id: int, update_status: bool = True) -> 
             "warning_count": summary.warning_count,
         },
     )
-    db.commit()
-    db.refresh(roster)
+    if commit:
+        db.commit()
+        db.refresh(roster)
+    else:
+        db.flush()
     return roster, summary
+
+
+def commit_master_changes(db: Session) -> None:
+    """Shared policy, staffing and allocation edits affect all active drafts."""
+    db.flush()
+    ids = db.scalars(
+        select(Roster.id).where(Roster.status.in_(["DRAFT", "VALIDATED"]))
+        .order_by(Roster.id).with_for_update()
+    ).all()
+    for roster_id in ids:
+        validate_roster(db, roster_id, commit=False)
+    db.commit()
 
 
 def generate_roster(
@@ -499,9 +545,11 @@ def generate_roster(
     timeout_seconds: Optional[int] = None,
     actor: str = "operations_manager",
     workspace_id: str = "default",
+    initial_entries: Tuple[BaselineEntrySpec, ...] = (),
 ) -> Tuple[Roster, SchedulingRun, ValidationSummary]:
     lock = _acquire_generation_lock(workspace_id, month)
     try:
+        _lock_month(db, workspace_id, month)
         settings = get_settings()
         eff_timeout = timeout_seconds or settings.SOLVER_TIMEOUT_SECONDS
 
@@ -564,6 +612,9 @@ def generate_roster(
             locks=locks,
             trailing_working=trailing_working,
             trailing_off_rest=trailing_off_rest,
+            # Initial shifts constrain this generation only, unlike persistent manual locks.
+            baseline_entries={(e.employee_id, e.work_date): e for e in initial_entries},
+            frozen_dates={e.work_date for e in initial_entries},
             timeout_seconds=eff_timeout,
         )
 
@@ -600,6 +651,7 @@ def generate_roster(
         )
         db.add(run)
 
+        entry_pairs = []
         for item in output.entries:
             entry = RosterEntry(
                 roster_id=roster.id,
@@ -610,10 +662,14 @@ def generate_roster(
                 is_locked=item.is_locked,
                 is_manual_override=False,
             )
-            db.add(entry)
-            db.flush()
-            for alloc in item.allocations:
-                db.add(
+            entry_pairs.append((entry, item.allocations))
+        db.add_all([pair[0] for pair in entry_pairs])
+        db.flush()
+
+        alloc_objs = []
+        for entry, item_allocs in entry_pairs:
+            for alloc in item_allocs:
+                alloc_objs.append(
                     RosterAllocation(
                         roster_entry_id=entry.id,
                         brand_process_config_id=alloc.brand_process_config_id,
@@ -621,6 +677,8 @@ def generate_roster(
                         workload_units=alloc.workload_units,
                     )
                 )
+        if alloc_objs:
+            db.add_all(alloc_objs)
 
         for lk in locks:
             db.add(
@@ -685,15 +743,12 @@ def generate_roster(
 
 
 def publish_roster(db: Session, roster_id: int, expected_version_id: Optional[int] = None) -> Roster:
-    roster = db.scalar(select(Roster).where(Roster.id == roster_id))
-    if roster is None:
-        raise HTTPException(status_code=404, detail="Roster not found")
+    lock_roster_month(db, roster_id)
+    roster = lock_editable_roster(db, roster_id)
     if expected_version_id is not None and roster.version_id != expected_version_id:
         raise HTTPException(status_code=409, detail="Roster was modified concurrently. Refresh and retry.")
-    if roster.status == "PUBLISHED":
-        return roster
 
-    roster, summary = validate_roster(db, roster_id, update_status=False)
+    roster, summary = validate_roster(db, roster_id, update_status=False, commit=False)
     if not summary.is_publishable:
         raise HTTPException(
             status_code=422,
@@ -728,70 +783,37 @@ def publish_roster(db: Session, roster_id: int, expected_version_id: Optional[in
     return roster
 
 
-def revise_published_roster(db: Session, roster_id: int) -> Roster:
-    source = db.scalar(
-        select(Roster)
-        .options(selectinload(Roster.entries).selectinload(RosterEntry.allocations))
-        .where(Roster.id == roster_id)
-    )
-    if source is None:
-        raise HTTPException(status_code=404, detail="Roster not found")
-
-    latest_rev = db.scalar(
-        select(Roster.revision_number)
-        .where(Roster.workspace_id == source.workspace_id, Roster.month == source.month)
-        .order_by(Roster.revision_number.desc())
-    )
-    next_rev = (latest_rev or 0) + 1
-
-    new_roster = Roster(
-        workspace_id=source.workspace_id,
-        month=source.month,
-        revision_number=next_rev,
-        name=f"{source.month} Roster (Rev {next_rev})",
-        status="DRAFT",
-        parent_roster_id=source.id,
-        summary_metrics=dict(source.summary_metrics or {}),
-    )
-    db.add(new_roster)
-    db.flush()
-
-    for ent in source.entries:
-        new_ent = RosterEntry(
-            roster_id=new_roster.id,
-            work_date=ent.work_date,
-            employee_id=ent.employee_id,
-            daily_status=ent.daily_status,
-            total_workload_units=ent.total_workload_units,
-            is_locked=ent.is_locked,
-            is_manual_override=ent.is_manual_override,
-            override_note=ent.override_note,
+def sync_manual_lock(db: Session, roster: Roster, entry: RosterEntry, locked_pairs: List[Dict[str, int]]) -> None:
+    roster_id = roster.id
+    daily_status = entry.daily_status
+    is_locked = entry.is_locked
+    override_note = entry.override_note
+    existing_lock = db.scalar(
+        select(ManualAssignmentLock).where(
+            ManualAssignmentLock.roster_id == roster_id,
+            ManualAssignmentLock.employee_id == entry.employee_id,
+            ManualAssignmentLock.lock_date == entry.work_date,
         )
-        db.add(new_ent)
-        db.flush()
-        for al in ent.allocations:
+    )
+    if is_locked:
+        if existing_lock is None:
             db.add(
-                RosterAllocation(
-                    roster_entry_id=new_ent.id,
-                    brand_process_config_id=al.brand_process_config_id,
-                    allocation_source=al.allocation_source,
-                    workload_units=al.workload_units,
+                ManualAssignmentLock(
+                    workspace_id=roster.workspace_id,
+                    roster_id=roster_id,
+                    employee_id=entry.employee_id,
+                    lock_date=entry.work_date,
+                    locked_status=daily_status,
+                    locked_brand_process_pairs=locked_pairs,
+                    reason=override_note or "Manual lock from Roster Planner",
                 )
             )
-
-    log_audit(
-        db,
-        roster_id=new_roster.id,
-        workspace_id=new_roster.workspace_id,
-        action_type="CREATE_REVISION",
-        entity_type="Roster",
-        entity_id=new_roster.id,
-        details={"source_roster_id": source.id, "revision": next_rev},
-    )
-    db.commit()
-    validate_roster(db, new_roster.id, update_status=False)
-    db.refresh(new_roster)
-    return new_roster
+        else:
+            existing_lock.locked_status = daily_status
+            existing_lock.locked_brand_process_pairs = locked_pairs
+            existing_lock.reason = override_note or existing_lock.reason
+    elif existing_lock is not None:
+        db.delete(existing_lock)
 
 
 def update_roster_entry(
@@ -804,14 +826,7 @@ def update_roster_entry(
     override_note: Optional[str],
     expected_version_id: int,
 ) -> Tuple[RosterEntry, ValidationSummary]:
-    roster = db.scalar(select(Roster).where(Roster.id == roster_id))
-    if roster is None:
-        raise HTTPException(status_code=404, detail="Roster not found")
-    if roster.status == "PUBLISHED":
-        raise HTTPException(
-            status_code=409,
-            detail="Published rosters are immutable. Create a new draft revision first.",
-        )
+    roster = lock_editable_roster(db, roster_id)
 
     entry = db.scalar(
         select(RosterEntry)
@@ -843,8 +858,10 @@ def update_roster_entry(
                 cfg = cfg_by_id.get(int(cid))
             else:
                 cfg = cfg_by_bp.get((int(item["brand_id"]), int(item["process_id"])))
-            if cfg is None or cfg.id in seen_cids:
-                continue
+            if cfg is None or not cfg.is_active:
+                raise HTTPException(422, "Select an active brand-process configuration.")
+            if cfg.id in seen_cids:
+                raise HTTPException(422, "Remove duplicate process assignments.")
             seen_cids.add(cfg.id)
             total_units += cfg.workload_units
             locked_pairs.append({"brand_process_config_id": cfg.id})
@@ -865,32 +882,7 @@ def update_roster_entry(
     entry.override_note = override_note
     entry.version_id += 1
 
-    existing_lock = db.scalar(
-        select(ManualAssignmentLock).where(
-            ManualAssignmentLock.roster_id == roster_id,
-            ManualAssignmentLock.employee_id == entry.employee_id,
-            ManualAssignmentLock.lock_date == entry.work_date,
-        )
-    )
-    if is_locked:
-        if existing_lock is None:
-            db.add(
-                ManualAssignmentLock(
-                    workspace_id=roster.workspace_id,
-                    roster_id=roster_id,
-                    employee_id=entry.employee_id,
-                    lock_date=entry.work_date,
-                    locked_status=daily_status,
-                    locked_brand_process_pairs=locked_pairs,
-                    reason=override_note or "Manual lock from Roster Planner",
-                )
-            )
-        else:
-            existing_lock.locked_status = daily_status
-            existing_lock.locked_brand_process_pairs = locked_pairs
-            existing_lock.reason = override_note or existing_lock.reason
-    elif existing_lock is not None:
-        db.delete(existing_lock)
+    sync_manual_lock(db, roster, entry, locked_pairs)
 
     log_audit(
         db,

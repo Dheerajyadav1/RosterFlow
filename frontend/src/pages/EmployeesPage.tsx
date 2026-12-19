@@ -13,7 +13,7 @@ import {
 import { ArrowUpDown, Plus, UserX } from "lucide-react";
 import { Badge, Button, Card, Modal } from "@/components/ui/primitives";
 import { useRosterContext } from "@/hooks/useRosterContext";
-import { api } from "@/services/api";
+import { api, getActiveWorkspaceId } from "@/services/api";
 import type { Employee } from "@/types/roster";
 
 const employeeSchema = z.object({
@@ -37,10 +37,12 @@ const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const columnHelper = createColumnHelper<Employee>();
 
 export const EmployeesPage: React.FC = () => {
+  const shared = getActiveWorkspaceId() === "default";
   const { employees, pods, refreshAll } = useRosterContext();
   const [search, setSearch] = useState("");
   const [podFilter, setPodFilter] = useState<number | "ALL">("ALL");
   const [sorting, setSorting] = useState<SortingState>([]);
+  const [editing, setEditing] = useState<Employee | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -155,7 +157,11 @@ export const EmployeesPage: React.FC = () => {
           const emp = info.row.original;
           return (
             <div className="text-right">
-              <Button size="sm" variant="ghost" onClick={() => handleDeactivate(emp.id, emp.name)}>
+              {shared && <Button size="sm" variant="ghost" onClick={() => {
+                setErrorMsg(null);
+                setEditing(emp);
+              }}>Edit</Button>}
+              <Button size="sm" variant="ghost" disabled={!shared} onClick={() => handleDeactivate(emp.id, emp.name)}>
                 <UserX className="h-3.5 w-3.5 text-rose-600" />
               </Button>
             </div>
@@ -163,7 +169,7 @@ export const EmployeesPage: React.FC = () => {
         },
       }),
     ],
-    [podMap, handleDeactivate]
+    [podMap, handleDeactivate, shared]
   );
 
   const table = useReactTable({
@@ -209,7 +215,7 @@ export const EmployeesPage: React.FC = () => {
             Manage operational pods, shifts, daily workload capacity, and weekly-off preferences without code changes.
           </p>
         </div>
-        <Button size="sm" onClick={() => setModalOpen(true)}>
+        <Button size="sm" disabled={!shared} onClick={() => setModalOpen(true)}>
           <Plus className="h-3.5 w-3.5" /> Add Employee
         </Button>
       </div>
@@ -274,6 +280,48 @@ export const EmployeesPage: React.FC = () => {
         </div>
       </Card>
 
+      {editing && (
+        <Modal open onClose={() => setEditing(null)} title={`Capacity and weekly rules for ${editing.name}`}>
+          <form className="space-y-4 text-sm" onSubmit={async event => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            const optionalNumber = (field: string) => form.get(field) === "" ? null : Number(form.get(field));
+            try {
+              await api.updateEmployee(editing.id, {
+                version_id: editing.version_id,
+                max_daily_workload_units: Number(form.get("capacity")),
+                max_brands_per_day: Number(form.get("brands")),
+                weekly_off_count: optionalNumber("rest"),
+                max_consecutive_days: optionalNumber("streak"),
+                fixed_off_day: optionalNumber("fixed"),
+                preferred_off_days: form.getAll("preferred").map(Number),
+                shift_type: form.get("shift") as Employee["shift_type"],
+              });
+              setEditing(null);
+              await refreshAll();
+            } catch (error) {
+              setErrorMsg(error instanceof Error ? error.message : "Unable to save employee");
+            }
+          }}>
+            <p className="text-xs text-slate-500">Leave weekly days off or the consecutive limit blank to inherit the pod or company policy.</p>
+            <div className="grid grid-cols-2 gap-3 [&_input]:w-full [&_input]:rounded [&_input]:border [&_input]:p-2 [&_select]:w-full [&_select]:rounded [&_select]:border [&_select]:p-2">
+              <label>Daily units<input required name="capacity" type="number" min={1} max={40} defaultValue={editing.max_daily_workload_units} /></label>
+              <label>Brands per day<input required name="brands" type="number" min={1} max={10} defaultValue={editing.max_brands_per_day} /></label>
+              <label>Weekly days off<input name="rest" type="number" min={0} max={3} defaultValue={editing.weekly_off_count ?? ""} placeholder="Inherit" /></label>
+              <label>Consecutive limit<input name="streak" type="number" min={1} max={14} defaultValue={editing.max_consecutive_days ?? ""} placeholder="Inherit" /></label>
+              <label>Shift<select name="shift" defaultValue={editing.shift_type}>{["DAY","EVENING","FLEX"].map(s => <option key={s}>{s}</option>)}</select></label>
+              <label>Fixed day off<select name="fixed" defaultValue={editing.fixed_off_day ?? ""}><option value="">None</option>
+                {WEEKDAYS.map((day, i) => <option key={day} value={i}>{day}</option>)}</select></label>
+            </div>
+            <fieldset className="flex flex-wrap gap-3"><legend>Preferred days off</legend>
+              {WEEKDAYS.map((day, i) => <label key={day}><input type="checkbox" name="preferred" value={i} defaultChecked={editing.preferred_off_days.includes(i)} /> {day}</label>)}
+            </fieldset>
+            {errorMsg && <p role="alert" className="text-rose-700">{errorMsg}</p>}
+            <Button type="submit">Save changes</Button>
+          </form>
+        </Modal>
+      )}
+
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Add Operational Employee">
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-3 text-xs">
           {errorMsg && <div className="rounded border border-rose-200 bg-rose-50 p-2 text-rose-700">{errorMsg}</div>}
@@ -336,6 +384,8 @@ export const EmployeesPage: React.FC = () => {
                 ))}
               </select>
             </div>
+            <label>Days off per week<input type="number" min={0} max={3} {...register("weekly_off_count")} className="mt-1 h-8 w-full rounded border px-2" /></label>
+            <label>Max consecutive days<input type="number" min={1} max={14} {...register("max_consecutive_days")} className="mt-1 h-8 w-full rounded border px-2" /></label>
             <div>
               <label className="font-semibold text-slate-600">Max Daily Workload Units</label>
               <input type="number" {...register("max_daily_workload_units")} className="mt-1 h-8 w-full rounded border border-slate-300 px-2.5" />

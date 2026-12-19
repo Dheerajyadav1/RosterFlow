@@ -1,10 +1,19 @@
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal, Any, Dict, List, Optional
+from pydantic import field_validator, model_validator, BaseModel, ConfigDict, Field
 
 
 class RosterGenerateRequest(BaseModel):
     month: str = Field(pattern=r"^\d{4}-\d{2}$")
+
+    @field_validator("month")
+    @classmethod
+    def valid_month(cls, value: str) -> str:
+        year, month = map(int, value.split("-"))
+        if year < 2 or not 1 <= month <= 12:
+            raise ValueError("Expected a valid calendar month in YYYY-MM format")
+        return value
+
     name: Optional[str] = None
     timeout_seconds: Optional[int] = Field(default=None, ge=1, le=60)
 
@@ -18,9 +27,15 @@ class EntryAllocationInput(BaseModel):
     brand_id: Optional[int] = None
     process_id: Optional[int] = None
 
+    @model_validator(mode="after")
+    def require_assignment(self):
+        if self.brand_process_config_id is None and (self.brand_id is None or self.process_id is None):
+            raise ValueError("Specify a configuration or both brand and process")
+        return self
+
 
 class RosterEntryUpdateRequest(BaseModel):
-    daily_status: str
+    daily_status: Literal["WORKING", "STANDBY", "WEEKLY_OFF", "PUBLIC_HOLIDAY_OFF", "PLANNED_LEAVE", "COMP_OFF", "UNAVAILABLE"]
     allocations: List[EntryAllocationInput] = Field(default_factory=list)
     is_locked: bool = True
     override_note: Optional[str] = None
@@ -42,6 +57,7 @@ class WhatIfRequest(BaseModel):
 
 
 class ApplyWhatIfRequest(BaseModel):
+    expected_version_id: Optional[int] = None
     scenario_type: str
     params: Dict[str, Any]
     apply_partial_repair: bool = True

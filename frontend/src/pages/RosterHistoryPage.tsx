@@ -16,7 +16,7 @@ export const RosterHistoryPage: React.FC = () => {
   });
 
   const handleResetDemo = async () => {
-    if (!window.confirm("Reset demo database back to clean January 2027 baseline? Custom changes will be replaced.")) {
+    if (!window.confirm("Replace this workspace's roster history, leave, holidays and coverage overrides? Shared organization settings and other workspaces will be preserved.")) {
       return;
     }
     setResetting(true);
