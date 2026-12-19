@@ -1,5 +1,7 @@
 # RosterFlow — Smart Operations Roster Management System
 
+[GitHub repository](https://github.com/Dheerajyadav1/RosterFlow) | [Approach note](docs/approach.md) | [Testing guide](docs/testing.md)
+
 **RosterFlow** is a containerized, constraint-driven workforce scheduling and conflict-resolution platform built for D2C operations teams managing multiple brands, processes, and operational pods.
 
 Unlike static calendar spreadsheets, RosterFlow separates **brand-process operating calendars**, **employee eligibility & integer workload capacities**, and **daily roster states**, solving monthly schedules via **Google OR-Tools CP-SAT** and validating every edit, leave, and rule change through an **independent deterministic audit engine** backed by **PostgreSQL 16**.
@@ -14,8 +16,8 @@ Unlike static calendar spreadsheets, RosterFlow separates **brand-process operat
 No local Python, Node.js, or PostgreSQL installation or manual `.env` file creation is required for local evaluation:
 
 ```bash
-git clone <your-repo-url>
-cd rosterflow
+git clone https://github.com/Dheerajyadav1/RosterFlow.git
+cd RosterFlow
 docker compose up --build
 ```
 
@@ -29,6 +31,15 @@ Startup sequence (fully automated via dedicated `init` container):
 - **Web Application:** `http://localhost:3000`
 - **Swagger / OpenAPI Docs:** `http://localhost:3000/api/docs`
 - **Readiness Check:** `http://localhost:3000/api/ready`
+
+### Two-minute walkthrough
+
+Open [RosterFlow locally](http://localhost:3000) after startup. No login is required. Select **January 2027** to explore the seeded roster.
+
+1. Open **Overview** and check coverage for the month. In **Coverage**, compare requirements across brands and processes.
+2. In the **Roster Planner**, choose **What-If Simulator** and try an absence for an employee assigned to a single-resource brand. Choose a working day with an active assignment.
+3. Compare the simulated gaps with the baseline. Check which employees qualify as backups before applying any changes. If nobody qualifies, the gap needs a staffing decision.
+4. Return to the planner to inspect individual assignments and export the roster as CSV.
 
 ### Useful Docker Lifecycle Commands
 ```bash
@@ -114,9 +125,9 @@ See [docs/architecture.md](docs/architecture.md) and [docs/scheduling-logic.md](
 
 ## 6. Automated Tests & Performance Benchmarks
 
-### Verified Test Suite (`pytest` against PostgreSQL 16)
-- **16 / 16 tests passed** inside Docker against PostgreSQL 16 (`test_seed_dataset_and_initial_feasible_roster`, `test_full_api_workflow_edits_backups_simulation_and_publish`, `test_leave_creation_and_cancellation_revalidates`, `test_isolated_reviewer_workspaces`, `test_policy_precedence_employee_over_pod_over_company`, `test_standby_status_for_relief_and_off_quota`, `test_capped_coverage_prevents_overstaffing_hiding_understaffing`, `test_leap_year_and_month_boundaries`, `test_multiple_processes_single_brand_and_cross_brand`, `test_public_holidays_and_preferred_off_override`, `test_single_resource_absence_with_no_eligible_backup`, `test_validator_detects_shift_overload_duplicate_and_unauthorized`, `test_locked_assignments_and_partial_regeneration`, `test_solver_timeout_and_min_staffing_override`, `test_validator_weekly_off_quota_and_consecutive_days`, `test_safe_employee_deactivation_and_multi_resource_brand`).
-- Frontend `tsc --noEmit`, `eslint --max-warnings 0`, and `vite build` all pass with zero errors and zero warnings.
+### Automated checks
+
+[CI](.github/workflows/ci.yml) runs migrations and pytest on PostgreSQL 16, checks TypeScript and ESLint, builds the frontend and validates the Docker build. The [testing guide](docs/testing.md) explains how to reproduce the checks safely.
 
 ### Measured CP-SAT Benchmarks (`scripts/benchmark.py`)
 | Scale | Employees | Brand-Process Configs | Solver Status | Duration (ms) | Coverage | Errors |
@@ -175,8 +186,8 @@ See [`.env.example`](.env.example). Local Docker Compose provides development de
 
 **Recommended Free/Low-Cost Public Deployment Topology:**
 - **Database:** Managed PostgreSQL 16 (Neon or Supabase)
-- **Backend:** Container host (Render or Railway) pointing to `backend/Dockerfile` (`alembic upgrade head` + `python -m scripts.seed` as release/start command, `APP_ENV=production`, `CORS_ORIGINS=https://<your-vercel-domain>`)
-- **Frontend:** Vercel (`frontend/` root directory, `VITE_API_BASE_URL=https://<your-backend-domain>/api` + `vercel.json` SPA/API rewrites)
+- **Backend:** Container host (Render or Railway) pointing to `backend/Dockerfile` (`alembic upgrade head` + `python -m scripts.seed` as a release step before starting Uvicorn, `APP_ENV=production`, `CORS_ORIGINS=https://<your-vercel-domain>`)
+- **Frontend:** Vercel (`frontend/` root directory, `VITE_API_BASE_URL=https://<your-backend-domain>/api` at build time). `vercel.json` serves the SPA on direct navigation. The browser calls the backend directly, so include the exact frontend origin in `CORS_ORIGINS`. Local Docker uses Nginx to proxy `/api`.
 
 ---
 

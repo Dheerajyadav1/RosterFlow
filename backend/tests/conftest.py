@@ -3,7 +3,7 @@ from typing import Generator
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 os.environ.setdefault("APP_ENV", "test")
@@ -12,11 +12,20 @@ from app.database.session import Base, get_db
 from app.main import app
 
 
+def check_test_database(engine):
+    if engine.dialect.name != "postgresql":
+        raise RuntimeError("Unset TEST_DATABASE_URL to use temporary SQLite databases.")
+    with engine.connect() as conn:
+        if conn.scalar(text("SELECT current_database()")) != "rosterflow_test":
+            raise RuntimeError("Refusing to reset any database except rosterflow_test.")
+
+
 @pytest.fixture(scope="function")
 def db_session(tmp_path) -> Generator[Session, None, None]:
     db_url = os.environ.get("TEST_DATABASE_URL")
     if db_url:
         engine = create_engine(db_url, pool_pre_ping=True)
+        check_test_database(engine)
     else:
         db_file = tmp_path / "test_rosterflow.db"
         engine = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
