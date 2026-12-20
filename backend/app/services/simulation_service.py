@@ -668,7 +668,7 @@ def run_partial_repair(
             duration_ms=out.duration_ms,
             objective_value=out.objective_value,
             parameters={"target_dates": [d.isoformat() for d in sorted(target_dates)]},
-            notes=f"Localized partial repair updated {changed_count} entries.",
+            notes=f"Localized partial repair updated {changed_count} entries. {out.notes}",
         )
     )
     log_audit(

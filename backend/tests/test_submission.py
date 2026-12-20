@@ -123,6 +123,10 @@ def test_absence_restore_workspace_reset_and_eligible_coverage(client, db_sessio
     assert restored["total_workload_units"] == entry["total_workload_units"]
     assert len(restored["allocations"]) == len(entry["allocations"])
     assert client.post("/api/demo/reset").status_code == 200
+    peaks = client.get("/api/coverage-overrides").json()
+    assert sorted((p["override_date"], p["min_coverage"]) for p in peaks) == [
+        ("2027-01-15", 3), ("2027-01-16", 3)
+    ]
     assert roster()["status"] == "VALIDATED"
     employee_url = "/api/employees/" + str(employee_id)
     assert client.delete(employee_url, headers=headers).status_code == 403
@@ -141,3 +145,16 @@ def test_absence_restore_workspace_reset_and_eligible_coverage(client, db_sessio
 def test_invalid_month_returns_validation_error(client):
     for month in ("2027-13", "2027-00", "0000-01"):
         assert client.post("/api/rosters/generate", json={"month": month}).status_code == 422
+
+
+def test_stage_summary_requires_proof_for_each_applicable_objective():
+    from ortools.sat.python import cp_model
+    from app.scheduling.solver_service import _stage_summary
+
+    optimal = cp_model.OPTIMAL
+    assert _stage_summary(optimal, False, None, cp_model.UNKNOWN) == (
+        "FEASIBLE", "Stage 1 coverage=OPTIMAL, Stage 3 soft=UNKNOWN"
+    )
+    assert _stage_summary(optimal, False, None, optimal)[0] == "OPTIMAL"
+    assert _stage_summary(optimal, True, None, optimal)[0] == "FEASIBLE"
+    assert _stage_summary(cp_model.FEASIBLE, True, optimal, optimal)[0] == "FEASIBLE"

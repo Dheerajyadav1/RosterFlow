@@ -1,10 +1,19 @@
 # RosterFlow — Smart Operations Roster Management System
 
-[GitHub repository](https://github.com/Dheerajyadav1/RosterFlow) | [Approach note](docs/approach.md) | [Testing guide](docs/testing.md)
+[Open the live demo](https://roster-flow-rouge.vercel.app/) | [GitHub repository](https://github.com/Dheerajyadav1/RosterFlow) | [Approach note](docs/approach.md) | [Testing guide](docs/testing.md)
 
 **RosterFlow** is a containerized, constraint-driven workforce scheduling and conflict-resolution platform built for D2C operations teams managing multiple brands, processes, and operational pods.
 
 Unlike static calendar spreadsheets, RosterFlow separates **brand-process operating calendars**, **employee eligibility & integer workload capacities**, and **daily roster states**, solving monthly schedules via **Google OR-Tools CP-SAT** and validating every edit, leave, and rule change through an **independent deterministic audit engine** backed by **PostgreSQL 16**.
+
+## Try the live demo in two minutes
+
+1. Open the [deployed app](https://roster-flow-rouge.vercel.app/). The API may take a minute to wake up. Use a fresh sandbox for experiments. Each sandbox starts from the shared demo and keeps its own roster edits.
+2. Select **January 2027**. On Overview, look for **1,467 filled slots across 1,403 process-days** in the validated baseline. UrbanPulse Fashion needs three Customer Support staff on January 15 and 16, up from two.
+3. In **Roster Planner > What-If Simulator**, preview leave for Ananya Sharma on January 14-15. Compare the uncovered work with the proposed repair. Close the preview to leave the roster unchanged.
+4. In **Roster History**, compare solver stages with validation. Hard violations block publication. Soft preferences can produce warnings even at full coverage.
+
+[Overview](docs/qa-shots/dashboard.png) | [Simulation](docs/qa-shots/simulation.png) | [Warnings](docs/qa-shots/warnings.png) | [Coverage gaps](docs/qa-shots/gaps.png)
 
 ---
 
@@ -34,14 +43,7 @@ Startup sequence (fully automated via dedicated `init` container):
 - **Swagger / OpenAPI Docs:** `http://localhost:3000/api/docs`
 - **Readiness Check:** `http://localhost:3000/api/ready`
 
-### Two-minute walkthrough
-
-Open [RosterFlow locally](http://localhost:3000) after startup. No login is required. Select **January 2027** to explore the seeded roster.
-
-1. Open **Overview** and check coverage for the month. In **Coverage**, compare requirements across brands and processes.
-2. In the **Roster Planner**, choose **What-If Simulator** and try an absence for an employee assigned to a single-resource brand. For example, choose Ananya Sharma on January 14. The initial seed schedules her for GlowAura and reserves relief coverage for the walkthrough. These starting assignments are editable and later roster generations can differ.
-3. Compare the simulated gaps with the baseline. Check which employees qualify as backups before applying any changes. If nobody qualifies, the gap needs a staffing decision.
-4. Return to the planner to inspect individual assignments and export the roster as CSV.
+Use the same walkthrough above at [localhost:3000](http://localhost:3000).
 
 ### Useful Docker Lifecycle Commands
 ```bash
@@ -124,6 +126,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/scheduling-logic.md](
 ## 5. Seed Dataset (`January 2027` Default Demo)
 
 - **34 Employees** across **4 Operational Pods** (`POD-ALPHA`, `POD-BETA`, `POD-GAMMA`, `POD-DELTA`), including **4 Pod Leads**, **28 Primary Operational Employees**, and **6 Cross-Trained Relief Employees**.
+- **53 brand-process configurations** define recurring demand. Two dated overrides add one staffing slot each.
 - **20 Fictional D2C Brands** (`16` single-primary-resource = 80%, `4` multi-resource = 20% covering both process-split and shared high-volume CS) across **5 Processes** (`CS`, `ACC`, `RETENTION`, `NDR`, `OM`).
 - **5 Reproducible Demo Scenarios** accessible from the Overview dashboard (`Normal Baseline`, `Single-Resource Leave Emergency`, `Multi-Brand Ripple Disruption`, `No Eligible Backup Shortage`, `Localized Partial Recovery`).
 
@@ -135,13 +138,15 @@ See [docs/architecture.md](docs/architecture.md) and [docs/scheduling-logic.md](
 
 [CI](.github/workflows/ci.yml) runs migrations and pytest on PostgreSQL 16, checks TypeScript and ESLint, builds the frontend and validates the Docker build. The [testing guide](docs/testing.md) explains how to reproduce the checks safely.
 
-### Measured CP-SAT Benchmarks (`scripts/benchmark.py`)
-| Scale | Employees | Brand-Process Configs | Solver Status | Duration (ms) | Coverage | Errors |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **1x (Baseline)** | 34 | 64 | `FEASIBLE` | 13,653 ms | 100.0% | 0 |
-| **2x (Doubled, 15s budget)** | 68 | 128 | `FEASIBLE` | 15,179 ms | 99.15% | 32 |
+### Reading solver results
 
-*(Note: At 2x scale under a monolithic 15s budget, CP-SAT reaches 99.15% coverage; partitioning independent pods into parallel pod-level solves is documented below as the primary scaling step.)*
+Stage 1 minimizes coverage gaps and excess staffing. During repairs, Stage 2 minimizes assignment changes. Stage 3 optimizes backup use, preferences and fairness. An overall `OPTIMAL` requires proof for every applicable stage. `FEASIBLE` means a solution was found. A later `UNKNOWN` means that stage returned no conclusive result, and `SKIPPED` means it did not run. The solver keeps the last usable assignment. The independent validator determines whether it can be published.
+
+For a separate synthetic scaling experiment, run `docker compose run --rm backend python -m scripts.benchmark`. Its generated configuration counts and timings describe that workload only.
+
+### Repairing older demo data
+
+With the backend configured for the intended database, run `python -m scripts.restore_demo_overrides --workspace default` from the backend directory. This previews the repair and rolls back. Append `--apply` to save. The command requires one validated January 2027 revision, preserves existing overrides, repairs only missing peak dates and rolls back unless validation confirms all 1,467 slots. Existing sandboxes are independent. Target one explicitly with its workspace ID if needed.
 
 ---
 
@@ -169,11 +174,11 @@ When a single-resource specialist takes a weekly off, planned leave, or comp-off
 Rather than failing silently or returning an invalid schedule, CP-SAT includes non-negative `unmet` slack variables per `(brand_process_config, date)` with the highest lexicographic penalty. When full coverage is mathematically impossible (such as simultaneous primary and relief absence), the solver produces the best valid draft possible while honoring all hard rest/leave constraints, and `IndependentValidatorService` writes structured `RosterConflict` rows with severity (`ERROR` vs. `WARNING`), expected vs. actual headcount, exact shortage, root cause, and corrective actions. Mandatory client coverage overrides soft `preferred_off_days` (logged as non-blocking `PREFERENCE_VIOLATION` warnings).
 
 ### 6. Which parts of the process did you automate, and which did you leave under human control? Why?
-- **Automated:** Monthly CP-SAT optimization across all 34 employees and 64 brand-process streams, boundary-aware rest/consecutive-day enforcement, instant deterministic validation after every mutation, candidate filtering/ranking for backups, and localized partial repair on impacted dates.
+- **Automated:** Monthly CP-SAT optimization across all 34 employees and 53 brand-process configurations, boundary-aware rest/consecutive-day enforcement, instant deterministic validation after every mutation, candidate filtering/ranking for backups, and localized partial repair on impacted dates.
 - **Human-Controlled:** Approving/cancelling leaves, adjusting client rules and overrides, choosing between ranked backup candidates (where human context like client rapport or burnout matters), simulating What-If trade-offs before committing, manually locking overrides, and final roster publication. Automation eliminates combinatorial drudgery while keeping accountability and client-facing exceptions with the operations manager.
 
 ### 7. If the company doubled its team and brand count, what would you change about your solution?
-As demonstrated in our `2x` benchmark (`68` employees, `128` configs hitting `99.15%` under a single 15s monolithic solve), solving all pods in one coupled CP-SAT model becomes the main bottleneck. At `2x`+ scale I would:
+At twice the team and brand count, I would measure coverage, validation failures and solve times under a fixed budget before changing the scheduling model. I would then take these steps.
 1. **Partition CP-SAT solves by Pod** (solving 8 independent ~8-employee subproblems in parallel in <1s each, then running a lightweight cross-pod relief pass only for remaining shortages).
 2. **Move full-month generation to an async background task queue** returning a `SchedulingRun` job ID polled by TanStack Query.
 3. **Add read-optimized SQL projections / pagination** for the Company-Wide matrix and archive historical entries older than 6 months.

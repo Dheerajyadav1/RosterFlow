@@ -128,13 +128,20 @@ export const RosterHistoryPage: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="p-4">
           <h2 className="text-sm font-semibold text-slate-800">CP-SAT Scheduling Runs</h2>
+          <p className="mt-1 text-xs text-slate-600">
+            Coverage is optimized first. Repairs then minimize changes. The last stage balances
+            backup use, preferences and fairness. UNKNOWN or SKIPPED leaves that stage unproven.
+            Check validation for staffing gaps and publishing eligibility.
+          </p>
           <div className="mt-3 space-y-2 text-xs">
             {(activeRoster?.scheduling_runs ?? []).map((run) => (
               <div key={run.id} className="rounded-md border border-slate-200 bg-slate-50 p-3">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-slate-800">{run.run_type}</span>
                   <Badge tone={run.solver_status === "OPTIMAL" || run.solver_status === "FEASIBLE" ? "success" : "danger"}>
-                    {run.solver_status} • {run.duration_ms}ms
+                    {run.solver_status === "OPTIMAL" && run.notes?.includes("Stage 1 coverage=") &&
+                    (!run.notes.includes("Stage 3 soft=OPTIMAL") || /=(UNKNOWN|FEASIBLE|SKIPPED)/.test(run.notes))
+                      ? "FEASIBLE" : run.solver_status} • {run.duration_ms}ms
                   </Badge>
                 </div>
                 {run.notes && <p className="mt-1 text-slate-600">{run.notes.replace(/unmet slots=(\d+); Stage/, "gap process-days=$1 (legacy); Stage")}</p>}

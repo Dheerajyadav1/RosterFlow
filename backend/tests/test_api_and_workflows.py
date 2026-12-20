@@ -7,6 +7,10 @@ from scripts.seed import seed_database
 
 def test_seed_dataset_and_initial_feasible_roster(client, db_session):
     res = seed_database(db_session, generate_initial_roster=True)
+    overrides = client.get("/api/coverage-overrides").json()
+    assert sorted((o["override_date"], o["min_coverage"]) for o in overrides) == [
+        ("2027-01-15", 3), ("2027-01-16", 3)
+    ]
     assert res["employees"] == 34
     assert res["pods"] == 4
     assert res["brands"] == 20

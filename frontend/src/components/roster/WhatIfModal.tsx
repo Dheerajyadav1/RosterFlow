@@ -34,7 +34,8 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
   const [startDate, setStartDate] = useState<string>(`${month}-14`);
   const [endDate, setEndDate] = useState<string>(`${month}-15`);
   const [newMinCoverage, setNewMinCoverage] = useState<number>(2);
-  const [loading, setLoading] = useState(false);
+  const [operation, setOperation] = useState<"preview" | "apply" | null>(null);
+  const loading = operation !== null;
   const [result, setResult] = useState<WhatIfResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -50,7 +51,7 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
 
   const runSimulation = async () => {
     setResult(null);
-    setLoading(true);
+    setOperation("preview");
     setErrorMsg(null);
     try {
       const res = await api.simulateWhatIf(rosterId, {
@@ -62,13 +63,13 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Simulation failed");
     } finally {
-      setLoading(false);
+      setOperation(null);
     }
   };
 
   const handleApply = async (withRepair: boolean) => {
     if (!result || isPublished) return;
-    setLoading(true);
+    setOperation("apply");
     setErrorMsg(null);
     try {
       await api.applyWhatIf(rosterId, {
@@ -82,7 +83,7 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Apply failed");
     } finally {
-      setLoading(false);
+      setOperation(null);
     }
   };
 
@@ -211,9 +212,16 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
         )}
 
         <div className="flex items-center justify-end gap-2">
+          {loading && (
+            <p role="status" className="text-sm text-slate-600">
+              {operation === "preview"
+                ? "Checking availability and testing coverage repairs. This may take a few seconds. No changes are saved."
+                : "Saving changes and validating the roster..."}
+            </p>
+          )}
           <Button onClick={runSimulation} disabled={loading}>
             <FlaskConical className="h-4 w-4" />
-            {loading ? "Simulating..." : "Run Impact Simulation"}
+            {operation === "preview" ? "Simulating..." : "Run Impact Simulation"}
           </Button>
         </div>
 

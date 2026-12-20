@@ -24,6 +24,17 @@ STATUS_MAP = {
 }
 
 
+def _stage_summary(coverage: int, repair: bool, changes: Optional[int], soft: Optional[int]) -> tuple[str, str]:
+    """Summarize a usable solution without promoting a single stage to overall optimality."""
+    stages = [("Stage 1 coverage", coverage)]
+    if repair:
+        stages.append(("Stage 2 changes", changes))
+    stages.append(("Stage 3 soft", soft))
+    optimal = all(status == cp_model.OPTIMAL for _, status in stages)
+    note = ", ".join(f"{name}={STATUS_MAP.get(status, 'SKIPPED')}" for name, status in stages)
+    return ("OPTIMAL" if optimal else "FEASIBLE"), note
+
+
 class RosterSolverService:
     """Pure OR-Tools CP-SAT scheduling engine decoupled from FastAPI and SQLAlchemy."""
 
@@ -314,7 +325,7 @@ class RosterSolverService:
 
         # Snapshot valid solution immediately so subsequent timeouts NEVER lose valid values
         stage1_status = status
-        best_status = status
+        st2 = None
         best_obj = float(solver.ObjectiveValue())
         best_w = {k: solver.Value(v) for k, v in work_day.items()}
         best_r = {k: solver.Value(v) for k, v in rest_off.items()}
@@ -343,7 +354,6 @@ class RosterSolverService:
             model.Minimize(repair_expr)
             st2 = run_stage(max(0.5, total_budget * 0.15))
             if st2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                best_status = st2
                 best_obj = float(solver.ObjectiveValue())
                 best_w = {k: solver.Value(v) for k, v in work_day.items()}
                 best_r = {k: solver.Value(v) for k, v in rest_off.items()}
@@ -381,7 +391,6 @@ class RosterSolverService:
             st3 = run_stage(min(2.5, rem))
             stage3_status = st3
             if st3 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                best_status = st3
                 best_obj = float(solver.ObjectiveValue())
                 best_w = {k: solver.Value(v) for k, v in work_day.items()}
                 best_r = {k: solver.Value(v) for k, v in rest_off.items()}
@@ -460,12 +469,10 @@ class RosterSolverService:
                     )
                 )
 
-        stage_note = f"Stage 1 coverage={STATUS_MAP.get(stage1_status, 'UNKNOWN')}"
-        if stage3_status is not None:
-            stage_note += f", Stage 3 soft={STATUS_MAP.get(stage3_status, 'UNKNOWN')}"
+        overall, stage_note = _stage_summary(stage1_status, bool(repair_diff_terms), st2, stage3_status)
 
         return SolverOutput(
-            solver_status=STATUS_MAP.get(best_status, "UNKNOWN"),
+            solver_status=overall,
             duration_ms=elapsed_ms,
             objective_value=best_obj,
             entries=entries,

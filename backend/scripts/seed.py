@@ -22,7 +22,39 @@ from app.services.roster_service import generate_roster, log_audit, validate_ros
 logger = logging.getLogger(__name__)
 
 
+def ensure_demo_overrides(db: Session, workspace_id: str) -> set[date]:
+    cfg = BrandProcessConfig
+    urban_cs_cfg = db.scalar(
+        select(cfg).join(Brand, Brand.id == cfg.brand_id).join(Process, Process.id == cfg.process_id)
+        .where(Brand.code == "URBAN", Process.code == "CS", cfg.is_active)
+    )
+    if urban_cs_cfg is None:
+        return set()
+    existing = set(db.scalars(select(CoverageOverride.override_date).where(
+        CoverageOverride.workspace_id == workspace_id,
+        CoverageOverride.brand_process_config_id == urban_cs_cfg.id,
+    )))
+    added = set()
+    for ov_date in (date(2027, 1, 15), date(2027, 1, 16)):
+        if ov_date in existing:
+            continue
+        added.add(ov_date)
+        db.add(
+            CoverageOverride(
+                workspace_id=workspace_id,
+                brand_process_config_id=urban_cs_cfg.id,
+                override_date=ov_date,
+                min_coverage=3,
+                reason="Mid-month D2C End-of-Season Flash Sale Peak",
+            )
+        )
+
+    db.flush()
+    return added
+
+
 def _seed_calendar(db: Session, emp_map: Dict[str, Employee]) -> None:
+    ensure_demo_overrides(db, "default")
     # 7. Public Holidays
     db.add_all(
         [
@@ -309,7 +341,7 @@ def seed_database(db: Session, generate_initial_roster: bool = True) -> Dict[str
     add_cfg("SOLE", "NDR", "MON_SAT_EXCEPT_HOLIDAYS", 1)
     add_cfg("THREAD", "CS", "ALL_EXCEPT_HOLIDAYS", 1)
     add_cfg("THREAD", "OM", "MON_SAT_EXCEPT_HOLIDAYS", 1)
-    urban_cs_cfg = add_cfg("URBAN", "CS", "365_DAYS", 2)
+    add_cfg("URBAN", "CS", "365_DAYS", 2)
     add_cfg("URBAN", "ACC", "ALL_EXCEPT_HOLIDAYS", 1)
     add_cfg("URBAN", "RETENTION", "ALL_EXCEPT_HOLIDAYS", 1)
     add_cfg("URBAN", "NDR", "MON_SAT_EXCEPT_HOLIDAYS", 1)
@@ -328,17 +360,6 @@ def seed_database(db: Session, generate_initial_roster: bool = True) -> Dict[str
     add_cfg("APEX", "NDR", "MON_SAT_EXCEPT_HOLIDAYS", 1)
     add_cfg("APEX", "OM", "MON_SAT_EXCEPT_HOLIDAYS", 1)
     db.flush()
-
-    for ov_date in (date(2027, 1, 15), date(2027, 1, 16)):
-        db.add(
-            CoverageOverride(
-                workspace_id="default",
-                brand_process_config_id=urban_cs_cfg.id,
-                override_date=ov_date,
-                min_coverage=3,
-                reason="Mid-month D2C End-of-Season Flash Sale Peak",
-            )
-        )
 
     # 6. Employee Allocations referencing brand_process_config_id
     def add_alloc(e_code: str, b_code: str, p_codes: List[str], role: str, rank: int = 1) -> None:
