@@ -39,7 +39,6 @@ local_pgdata/
 # Local-only overrides & personal notes
 compose.override.yaml
 docs/task.md
-docs/walkthrough.md
 docs/interview-prep.md
 docs/submission-email-draft.md
 docs/traceability.md

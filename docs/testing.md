@@ -1,5 +1,9 @@
 # Testing & Verification Guide
 
+## Checking GitHub Actions
+
+Open [RosterFlow CI](https://github.com/Dheerajyadav1/RosterFlow/actions/workflows/ci.yml) and match the run to the commit SHA. The workflow targets pushes and pull requests to `main` or `master`. Backend and frontend checks run independently. The Docker job waits for both to pass. If the run list is empty, check the repository Actions tab for an enablement notice. A registered workflow file alone does not confirm that tests ran.
+
 ## 1. Automated Backend Suite (`pytest`)
 The suite covers scheduling, validation, database safeguards and API workflows. From the repository root, run the tests with a fresh temporary SQLite database per test.
 

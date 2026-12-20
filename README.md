@@ -13,7 +13,7 @@ Unlike static calendar spreadsheets, RosterFlow separates **brand-process operat
 3. In **Roster Planner > What-If Simulator**, preview leave for Ananya Sharma on January 14-15. Compare the uncovered work with the proposed repair. Close the preview to leave the roster unchanged.
 4. In **Roster History**, compare solver stages with validation. Hard violations block publication. Soft preferences can produce warnings even at full coverage.
 
-[Overview](docs/qa-shots/dashboard.png) | [Simulation](docs/qa-shots/simulation.png) | [Warnings](docs/qa-shots/warnings.png) | [Coverage gaps](docs/qa-shots/gaps.png)
+[Three-minute walkthrough](docs/walkthrough.md) | [Overview](docs/qa-shots/dashboard.png) | [Simulation](docs/qa-shots/simulation.png) | [Warnings](docs/qa-shots/warnings.png) | [Coverage gaps](docs/qa-shots/gaps.png)
 
 ---
 
@@ -125,10 +125,18 @@ See [docs/architecture.md](docs/architecture.md) and [docs/scheduling-logic.md](
 
 ## 5. Seed Dataset (`January 2027` Default Demo)
 
-- **34 Employees** across **4 Operational Pods** (`POD-ALPHA`, `POD-BETA`, `POD-GAMMA`, `POD-DELTA`), including **4 Pod Leads**, **28 Primary Operational Employees**, and **6 Cross-Trained Relief Employees**.
+- **34 Employees** across **4 Operational Pods** (`POD-ALPHA`, `POD-BETA`, `POD-GAMMA`, `POD-DELTA`), with **28 primary staff** and **6 cross-trained relief staff**. Four employees also serve as pod leads.
 - **53 brand-process configurations** define recurring demand. Two dated overrides add one staffing slot each.
 - **20 Fictional D2C Brands** (`16` single-primary-resource = 80%, `4` multi-resource = 20% covering both process-split and shared high-volume CS) across **5 Processes** (`CS`, `ACC`, `RETENTION`, `NDR`, `OM`).
 - **5 Reproducible Demo Scenarios** accessible from the Overview dashboard (`Normal Baseline`, `Single-Resource Leave Emergency`, `Multi-Brand Ripple Disruption`, `No Eligible Backup Shortage`, `Localized Partial Recovery`).
+
+### Scheduling assumptions
+
+- The demo uses fictional employees and brands. A single-resource brand has one primary owner. Eligible backups can still cover that owner's absence.
+- Each employee has one daily status. Compatible processes can share a working day within the employee's workload and distinct-brand limits. The planner models days and shift compatibility, without minute-by-minute scheduling.
+- A process calendar defines demand separately from employee availability. A dated override takes priority over the recurring calendar. One process on one brand on one date counts as one required process-day if demand is positive. A minimum of three creates three staffing slots on that day.
+- Approved absences, mandatory rest and eligibility restrict assignments. Unfilled demand remains visible and blocks publication. Preferred days off and fairness guide optimization. A preference warning alone does not block publication.
+- A preview leaves saved data unchanged. Applying a repair reruns the solver on the affected dates. Exact assignments and warning counts can vary between runs.
 
 ---
 
@@ -136,7 +144,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/scheduling-logic.md](
 
 ### Automated checks
 
-[CI](.github/workflows/ci.yml) runs migrations and pytest on PostgreSQL 16, checks TypeScript and ESLint, builds the frontend and validates the Docker build. The [testing guide](docs/testing.md) explains how to reproduce the checks safely.
+The [CI workflow](.github/workflows/ci.yml) defines PostgreSQL 16 migrations and tests, TypeScript, ESLint, frontend API tests, a production build and Docker image builds. Check [GitHub Actions](https://github.com/Dheerajyadav1/RosterFlow/actions/workflows/ci.yml) for the result associated with the commit you are reviewing. The [testing guide](docs/testing.md) explains how to reproduce the checks safely.
 
 ### Reading solver results
 

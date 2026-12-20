@@ -1,8 +1,8 @@
 # RosterFlow verification | 20 December 2026
 
-## Assessment decision
+## Scope
 
-The local build is suitable for a supervised demonstration with synthetic data. Run the isolated stack below. No live deployment, production reset, credential change, commit or push was performed. The shared workspace selector is a collaboration convention, not an authentication boundary. Do not expose employee data through an unauthenticated deployment.
+This report separates a hosted demo check from earlier tests on isolated local data. The workspace selector keeps roster experiments separate but provides no authentication. Do not expose employee data through an unauthenticated deployment.
 
 ## Findings and evidence
 
@@ -18,11 +18,17 @@ The supplied example has **38 missing slots** (1,467 minus 1,429) and **37 incom
 
 The original local Docker image reached full coverage with a normal budget. With one CPU and a five-second solver setting it produced a feasible 93.18% draft with 99 errors. The revised code reached 100% with zero errors under the same limits. These are individual runs. The setting is a solver budget and does not cap end-to-end runtime. Hardware, parallel search and timing can change the exact assignments and preference warning count. No change to demand, capacity, leave, hard rest rules or eligibility was necessary. The production run's exact search path was not available.
 
-### Verified on disposable PostgreSQL
+### Live demo check on December 20, 2026
+
+In Chrome with backend commit `9b6d88a`, the January 2027 sandbox showed 1,467 of 1,467 slots across 1,403 fully covered process-days, zero errors and 13 warnings. The January 14-15 leave preview for EMP-002 produced six conflicts at 99.59% coverage. The proposed repair adjusted seven shifts and restored 100% coverage with zero errors. Closing the preview left the validated revision intact.
+
+### Historical results on disposable PostgreSQL
+
+These figures describe individual local runs. Screenshots were captured separately. Solver timing and search choices can change which employees receive shifts and how many preference warnings appear. When reproducing this scenario, compare demand, coverage and blocking errors. The exact shift count can differ.
 
 | Operation | Result |
 | --- | --- |
-| January 2027 baseline | 34 employees, 1,467 / 1,467 filled slots and 1,403 / 1,403 fully staffed process-days. 0 errors and 70 warnings in the illustrated run. |
+| January 2027 baseline | 34 employees, 1,467 / 1,467 filled slots and 1,403 / 1,403 fully staffed process-days. 0 errors and 70 warnings in this local run. |
 | EMP-002 planned leave, 14–15 January | 100% before, 99.59% unrepaired with 6 errors, 100% repaired with 0 errors and 4 adjusted shifts. Deep comparison of roster responses before and after preview passed. |
 | Existing gaps | A regression fixture supplied an incomplete specialist shift. Repair improved on the original and reported resolved errors while preserving the saved roster. |
 | Multi-brand disruption | 3 missing slots and 4 errors before repair, 0 errors after repair. |
@@ -35,12 +41,14 @@ The original local Docker image reached full coverage with a normal budget. With
 - POST `/api/rosters/{id}/backups/apply` accepts `conflict_id` and `expected_version_id`. The UI sends both. Older callers still undergo eligibility and live shortage validation. POST `/simulate/apply` on a roster accepts the preview version. The UI always supplies it. Legacy callers omitting it do not get the optimistic concurrency guarantee.
 - Simulation `after` and `repaired_preview` include `new_conflicts`, `resolved_conflicts`, `persisting_error_count` and `affected_brands`. These deltas concern blocking findings relative to the original. A partial and complete gap at the same demand are one finding. Repair optimizes all eligible unlocked shifts on impacted dates. Existing gaps there can also disappear. Apply reruns the solver and can choose different agents. The existing rule suspending working locks during approved absences still applies.
 
-## Verification
+## Historical local verification
+
+These counts predate later regression tests. See [workflow runs](https://github.com/Dheerajyadav1/RosterFlow/actions/workflows/ci.yml) for per-commit CI results.
 
 - PostgreSQL pytest suite: 32 passed. SQLite suite: 31 passed before the final administration test was added. The new administration test and revised coverage test passed in a separate two-test SQLite run. One upstream Starlette/AnyIO deprecation warning was observed.
 - Node tests: 2 passed. TypeScript check, ESLint, production Vite build and Docker image builds succeeded. A bundle search for PostgreSQL URL prefixes and backend key names returned no matches. This is a limited check.
 - Chrome at 1366 x 768: dashboard totals versus API and daily heatmap, all five planner views, employee search, preview and reopen, single-resource scenario, filtering and out-of-order diagnostics, backup application, gap and pod controls, CSV download, publish guard, automatic repair, validation, publication, draft creation, month and workspace switching, reload, and administration/history navigation passed. The race test deliberately delays a diagnostic response. The regular diagnostic request used the local fallback. Live Gemini was not tested.
-- Backend tests cover manual editing, locks, leave cancellation, cross-revision effects, reset isolation, immutable history, stale changes, calendar rules and shared editing permissions. Administration mutations were exercised through the API. Browser navigation does not certify every form, every visual state or all network failures. No live Vercel, Render or Neon deployment was exercised.
+- Backend tests cover manual editing, locks, leave cancellation, cross-revision effects, reset isolation, immutable history, stale changes, calendar rules and shared editing permissions. Administration mutations were exercised through the API. Browser navigation does not certify every form, every visual state or all network failures. The local test suite used disposable databases. The separate live check above covered the dashboard and leave preview.
 - Compose built the services, ran Alembic and seeded PostgreSQL 16. Init exited successfully and Postgres, backend and frontend became healthy. Restarting init skipped the existing 34 employees. No schema migration was added. An initial local attempt reused the fixed Docker network, so initialization saw existing local data and skipped seed while a backend saw an empty database. That run is excluded. The verified run used a dedicated network and volume. Readiness now checks the roster table.
 - The repository README and scheduling documents were the available design references. No separate original assessment specification was present to independently verify its wording.
 
