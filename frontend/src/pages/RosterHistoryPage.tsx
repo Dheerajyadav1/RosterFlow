@@ -54,7 +54,7 @@ export const RosterHistoryPage: React.FC = () => {
               <tr>
                 <th className="px-4 py-2 font-semibold">Revision</th>
                 <th className="px-4 py-2 font-semibold">Status</th>
-                <th className="px-4 py-2 font-semibold">Coverage</th>
+                <th className="px-4 py-2 font-semibold">Slot coverage</th>
                 <th className="px-4 py-2 font-semibold">Errors / Warnings</th>
                 <th className="px-4 py-2 font-semibold">Created</th>
                 <th className="px-4 py-2 text-right font-semibold">Actions</th>
@@ -126,7 +126,7 @@ export const RosterHistoryPage: React.FC = () => {
                     {run.solver_status} • {run.duration_ms}ms
                   </Badge>
                 </div>
-                {run.notes && <p className="mt-1 text-slate-600">{run.notes}</p>}
+                {run.notes && <p className="mt-1 text-slate-600">{run.notes.replace(/unmet slots=(\d+); Stage/, "gap process-days=$1 (legacy); Stage")}</p>}
               </div>
             ))}
           </div>

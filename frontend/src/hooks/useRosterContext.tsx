@@ -22,6 +22,7 @@ interface RosterContextValue {
   rosters: RosterSummary[];
   activeRoster: RosterDetail | undefined;
   isLoadingRoster: boolean;
+  rosterLoadFailed: boolean;
   pods: Pod[];
   employees: Employee[];
   brands: Brand[];
@@ -86,7 +87,8 @@ export const RosterProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         selectedRosterId,
         setSelectedRosterId,
         rosters,
-        activeRoster: activeRosterQuery.data,
+        activeRoster: activeRosterQuery.data?.month === month ? activeRosterQuery.data : undefined,
+        rosterLoadFailed: activeRosterQuery.isError || rostersQuery.isError,
         isLoadingRoster: activeRosterQuery.isLoading || rostersQuery.isLoading,
         pods: podsQuery.data ?? [],
         employees: employeesQuery.data ?? [],

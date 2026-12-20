@@ -289,7 +289,18 @@ class RosterSolverService:
 
         # Stage 1: Pure coverage minimization (terminates immediately as OPTIMAL when unmet == 0)
         model.Minimize(unmet_expr * 1000 + overstaff_expr)
-        status = run_stage(total_budget * 0.70)
+        # A feasibility search propagates mandatory demand immediately. Keep
+        # slack in the original model for shortages or an inconclusive probe.
+        coverage_budget = total_budget * 0.70
+        status = cp_model.UNKNOWN
+        if not repair_diff_terms and unmet_terms:
+            full = model.Clone()
+            full.Add(unmet_expr == 0)
+            solver.parameters.max_time_in_seconds = coverage_budget * 0.45
+            status = solver.Solve(full)
+            coverage_budget -= solver.WallTime()
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            status = run_stage(coverage_budget)
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             elapsed_ms = int((time.perf_counter() - start_time) * 1000)
             return SolverOutput(
@@ -459,5 +470,5 @@ class RosterSolverService:
             objective_value=best_obj,
             entries=entries,
             unmet_demands=unmet_demands,
-            notes=f"Solved {len(active_employees)} employees across {num_days} days; unmet slots={len(unmet_demands)}; {stage_note}.",
+            notes=f"Solved {len(active_employees)} employees across {num_days} days; unmet slots={sum(item.shortage for item in unmet_demands)}; gap process-days={len(unmet_demands)}; {stage_note}.",
         )

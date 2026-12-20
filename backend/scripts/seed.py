@@ -519,7 +519,12 @@ def reset_demo_database(db: Session) -> Dict[str, int]:
     clear_workspace(db, "default")
     _seed_calendar(db, employees)
     db.flush()
-    roster, _, _ = generate_roster(db, month=get_settings().DEFAULT_DEMO_MONTH, actor="system_seed")
+    month = get_settings().DEFAULT_DEMO_MONTH
+    roster, _, summary = generate_roster(
+        db, month=month, actor="system_seed", initial_entries=_demo_shifts(db, employees, month),
+    )
+    if summary.is_publishable:
+        validate_roster(db, roster.id)
     return {"roster_id": roster.id, "employees": len(employees)}
 
 

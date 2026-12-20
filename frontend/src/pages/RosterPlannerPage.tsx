@@ -160,7 +160,7 @@ export const RosterPlannerPage: React.FC = () => {
       const res = await api.validateRoster(activeRoster.id);
       setFeedback({
         type: res.error_count === 0 ? "ok" : "err",
-        msg: `Validation complete: ${res.coverage_percentage}% coverage, ${res.error_count} error(s), ${res.warning_count} warning(s).`,
+        msg: `Validation complete: ${res.coverage_percentage}% slot coverage, ${res.error_count} error(s), ${res.warning_count} warning(s).`,
       });
     });
   };
@@ -752,7 +752,7 @@ export const RosterPlannerPage: React.FC = () => {
 
       {activeRoster && whatIfOpen && (
         <WhatIfModal
-          key={activeRoster.id + "-" + activeRoster.version_id}
+          key={[activeRoster.id, activeRoster.version_id, whatIfOpen].join(":")}
           open={whatIfOpen}
           onClose={() => setWhatIfOpen(false)}
           rosterId={activeRoster.id}

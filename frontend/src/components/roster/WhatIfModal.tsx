@@ -223,18 +223,18 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
           <div className="space-y-4 border-t border-slate-200 pt-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                <div className="text-[11px] font-medium uppercase text-slate-500">Before Change</div>
+                <div className="text-[11px] font-medium uppercase text-slate-500">Original slots</div>
                 <div className="mt-1 text-lg font-semibold text-slate-900">{result.before.coverage_percentage}%</div>
                 <div className="text-xs text-slate-500">{result.before.error_count} critical conflict(s)</div>
               </div>
               <div className="rounded-md border border-rose-200 bg-rose-50 p-3">
-                <div className="text-[11px] font-medium uppercase text-rose-600">Unrepaired Impact</div>
+                <div className="text-[11px] font-medium uppercase text-rose-600">Unrepaired slots</div>
                 <div className="mt-1 text-lg font-semibold text-rose-900">{result.after.coverage_percentage}%</div>
                 <div className="text-xs text-rose-700">{result.after.error_count} critical conflict(s)</div>
               </div>
               {result.repaired_preview && (
                 <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3">
-                  <div className="text-[11px] font-medium uppercase text-emerald-700">With Localized Repair</div>
+                  <div className="text-[11px] font-medium uppercase text-emerald-700">Repaired slots</div>
                   <div className="mt-1 text-lg font-semibold text-emerald-900">
                     {result.repaired_preview.coverage_percentage}%
                   </div>
@@ -245,10 +245,24 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
               )}
             </div>
 
-            {result.after.affected_brands.length > 0 && (
+            <p className="text-xs text-slate-600">
+              Repair can reassign unlocked shifts across brands on the selected dates, including existing gaps.
+              Other dates stay fixed. Applying reruns the solver, so assignments may vary.
+            </p>
+            {[result.after, result.repaired_preview].map((stage, index) => stage && (
+              <details key={index} className="text-xs text-slate-700">
+                <summary className="cursor-pointer font-semibold">
+                  {index ? "After repair" : "Before repair"} vs original: {stage.new_conflicts.length} new,
+                  {" "}{stage.resolved_conflicts.length} resolved, {stage.persisting_error_count} persisting errors
+                </summary>
+                {stage.new_conflicts.map((item, i) => <p key={"new"+i}>New {item.date}: {item.explanation}</p>)}
+                {stage.resolved_conflicts.map((item, i) => <p key={"old"+i}>Resolved {item.date}: {item.explanation}</p>)}
+              </details>
+            ))}
+            {(result.repaired_preview ?? result.after).affected_brands.length > 0 && (
               <div className="text-xs">
                 <span className="font-semibold text-slate-700">Affected Brands: </span>
-                {result.after.affected_brands.map((b) => (
+                {(result.repaired_preview ?? result.after).affected_brands.map((b) => (
                   <Badge key={b} tone="danger" className="mr-1">
                     {b}
                   </Badge>
@@ -285,7 +299,8 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
                   <Button variant="outline" onClick={() => handleApply(false)} disabled={loading}>
                     Apply Change Only
                   </Button>
-                  <Button onClick={() => handleApply(true)} disabled={loading}>
+                  <Button onClick={() => handleApply(true)} disabled={loading || !result.repaired_preview}
+                    title={result.repaired_preview ? undefined : "No repair preview is available. Apply the change only."}>
                     <Wrench className="h-3.5 w-3.5" />
                     Apply with Suggested Repair
                   </Button>

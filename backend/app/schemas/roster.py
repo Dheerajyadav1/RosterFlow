@@ -43,6 +43,8 @@ class RosterEntryUpdateRequest(BaseModel):
 
 
 class ApplyBackupRequest(BaseModel):
+    conflict_id: Optional[int] = None
+    expected_version_id: Optional[int] = None
     target_date: date
     brand_id: int
     process_id: int

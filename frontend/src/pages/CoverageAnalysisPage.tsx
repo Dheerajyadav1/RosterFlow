@@ -29,6 +29,7 @@ export const CoverageAnalysisPage: React.FC = () => {
   }, [query.data, podFilter, onlyGaps]);
 
   const dates = query.data?.dates ?? [];
+  const metrics = query.data?.metrics;
 
   return (
     <div className="space-y-4">
@@ -36,7 +37,11 @@ export const CoverageAnalysisPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Brand & Process Coverage Analysis</h1>
           <p className="text-xs text-slate-500">
-            Daily staffing fulfillment against client-specific operating calendars and date overrides.
+            {metrics ? (
+              <>Whole month: {metrics.staffing_slot_coverage_percentage}% of staffing slots filled
+                {" / "}{metrics.process_day_coverage_percentage}% of required process-days fully staffed
+                {" / "}{metrics.missing_slots} missing slots</>
+            ) : "Daily staffing against operating calendars and date overrides."}
           </p>
         </div>
 
@@ -67,7 +72,11 @@ export const CoverageAnalysisPage: React.FC = () => {
       </div>
 
       <Card className="overflow-hidden">
-        {query.isLoading ? (
+        {query.isError ? (
+          <div role="alert" className="p-6 text-sm text-rose-700">
+            Coverage could not be loaded. <button className="underline" onClick={() => query.refetch()}>Retry</button>
+          </div>
+        ) : query.isLoading ? (
           <div className="p-8 text-center text-sm text-slate-500">Computing coverage heatmap...</div>
         ) : rows.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">No matching brand-process rows.</div>

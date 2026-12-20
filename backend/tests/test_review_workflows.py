@@ -137,3 +137,51 @@ def test_published_baseline_creates_editable_sandboxes_even_after_reset(client, 
         assert response.status_code == 200 and response.json()["error_count"] > 0
         baseline = client.get(january).json()
         assert baseline["status"] == "PUBLISHED" and baseline["summary_metrics"]["error_count"] == 0
+
+
+def test_admin_workflow_and_sandbox_permissions(client, db_session):
+    seed_database(db_session, generate_initial_roster=False)
+    sandbox = {"X-Workspace-Id": "qa-admin"}
+
+    def create(resource, **values):
+        response = client.post("/api/" + resource, json=values)
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    pod = create("pods", code="QA", name="QA Pod")
+    employee = create("employees", employee_code="QA1", name="Reviewer",
+                      pod_id=pod, email="reviewer@example.com")
+    brand = create("brands", code="QA", name="QA Brand", pod_id=pod)
+    process = create("processes", code="QA", name="QA Process")
+    config = create("brand-process-configs", brand_id=brand, process_id=process)
+    allocation = create("allocations", employee_id=employee, brand_process_config_id=config)
+    rule = client.get("/api/weekly-off-rules").json()[0]["id"]
+    for path, patch in [
+        (f"employees/{employee}", {"weekly_off_count": 2}),
+        (f"pods/{pod}", {"name": "Updated Pod"}),
+        (f"brands/{brand}", {"name": "Updated Brand"}),
+        (f"allocations/{allocation}", {"priority_rank": 2}),
+        (f"brand-process-configs/{config}", {"min_coverage_default": 2}),
+        (f"weekly-off-rules/{rule}", {"min_offs_per_week": 2}),
+    ]:
+        assert client.patch("/api/" + path, headers=sandbox, json=patch).status_code == 403
+        response = client.patch("/api/" + path, json=patch)
+        assert response.status_code == 200, response.text
+        assert all(response.json()[key] == value for key, value in patch.items())
+
+    day = "2027-02-03"
+    for resource, payload in [
+        ("holidays", {"name": "Review holiday", "holiday_date": day}),
+        ("coverage-overrides", {"override_date": day, "brand_process_config_id": config, "min_coverage": 3}),
+        ("absences", {"employee_id": employee, "start_date": day, "end_date": day, "absence_type": "APPROVED_COMP_OFF"}),
+    ]:
+        path = "/api/" + resource
+        response = client.post(path, headers=sandbox, json=payload)
+        assert response.status_code == 201, response.text
+        obj_id = response.json()["id"]
+        assert all(row["id"] != obj_id for row in client.get(path).json())
+        target = f"{path}/{obj_id}"
+        if resource == "absences":
+            assert client.patch(target, headers=sandbox, json={"status": "CANCELLED"}).is_success
+        else:
+            assert client.delete(target, headers=sandbox).is_success

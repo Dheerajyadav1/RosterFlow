@@ -7,11 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.org import Brand, Employee, Pod, Process
-from app.models.roster import ManualAssignmentLock, Roster, RosterAllocation, RosterEntry
+from app.models.roster import ManualAssignmentLock, Roster, RosterAllocation, RosterConflict, RosterEntry
 from app.models.rules import BrandProcessConfig
 from app.scheduling.calendar_service import is_shift_compatible
 from app.scheduling.policy_resolver import resolve_employee_policy
-from app.services.roster_service import load_scheduling_context, lock_editable_roster, log_audit, validate_roster
+from app.services.roster_service import evaluate_roster, load_scheduling_context, lock_editable_roster, log_audit, validate_roster
 
 
 def recommend_backups(
@@ -267,6 +267,8 @@ def apply_backup_replacement(
     process_id: int,
     candidate_employee_id: int,
     lock_assignment: bool = True,
+    conflict_id: int | None = None,
+    expected_version_id: int | None = None,
 ) -> Dict[str, Any]:
     roster = lock_editable_roster(db, roster_id)
 
@@ -294,6 +296,21 @@ def apply_backup_replacement(
         rejected = eligibility["eliminated_sample"]
         reason = rejected[0]["reason"] if rejected else "Employee is not eligible for this process"
         raise HTTPException(status_code=409, detail=f"{reason}. Refresh backup recommendations.")
+
+    def matches(c):
+        return (c.conflict_date == target_date and c.brand_id == brand_id
+                and c.process_id == process_id and c.severity == "ERROR"
+                and c.conflict_type in ("COVERAGE_GAP", "UNDERSTAFFED_PROCESS")
+                and (c.shortage or 0) > 0)
+
+    if expected_version_id is not None and roster.version_id != expected_version_id:
+        raise HTTPException(409, "Roster changed. Refresh recommendations.")
+    if conflict_id is not None:
+        row = db.get(RosterConflict, conflict_id)
+        if not row or row.roster_id != roster_id or row.is_resolved or not matches(row):
+            raise HTTPException(409, "Conflict changed. Refresh recommendations.")
+    if not any(matches(c) for c in evaluate_roster(db, roster).conflicts):
+        raise HTTPException(409, "No current staffing gap for this process and date.")
 
     entry = db.scalar(
         select(RosterEntry)

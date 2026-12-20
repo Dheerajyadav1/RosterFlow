@@ -175,7 +175,7 @@ export const api = {
     ),
   applyBackup: (
     rosterId: number,
-    body: { target_date: string; brand_id: number; process_id: number; candidate_employee_id: number; lock_assignment?: boolean }
+    body: { target_date: string; brand_id: number; process_id: number; candidate_employee_id: number; conflict_id?: number; expected_version_id?: number; lock_assignment?: boolean }
   ) => request(`/rosters/${rosterId}/backups/apply`, { method: "POST", body: JSON.stringify(body) }),
 
   simulateWhatIf: (rosterId: number, body: { scenario_type: string; params: Record<string, unknown>; run_partial_repair?: boolean }) =>

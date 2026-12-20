@@ -264,8 +264,50 @@ def simulate_what_if(
         trailing_off_rest=trailing_off_rest,
     )
 
-    affected_brands = sorted({brand_map[c.brand_id] for c in after_summary.conflicts if c.brand_id in brand_map})
-    affected_employees = sorted({emp_map[c.employee_id] for c in after_summary.conflicts if c.employee_id in emp_map})
+    def errors(summary):
+        # A partial gap becoming a full gap is still the same demand.
+        return {
+            (c.conflict_date, c.brand_id, c.process_id, c.employee_id,
+             "staffing" if c.conflict_type in ("COVERAGE_GAP", "UNDERSTAFFED_PROCESS") else c.conflict_type): c
+            for c in summary.conflicts if c.severity == "ERROR"
+        }
+
+    original = errors(before_summary)
+
+    def delta(summary):
+        current = errors(summary)
+
+        def describe(c):
+            return {
+                "date": c.conflict_date.isoformat(), "severity": c.severity, "type": c.conflict_type,
+                "brand_id": c.brand_id, "process_id": c.process_id, "employee_id": c.employee_id,
+                "explanation": c.explanation, "shortage": c.shortage,
+            }
+
+        return {
+            "new_conflicts": [describe(c) for key, c in current.items() if key not in original],
+            "resolved_conflicts": [describe(c) for key, c in original.items() if key not in current],
+            "persisting_error_count": len(original.keys() & current.keys()),
+        }
+
+    affected = {int(params["brand_id"])} if "brand_id" in params else set()
+    changed_employees = set()
+
+    def track_changes(previous, current):
+        old = {(e.employee_id, e.work_date): e for e in previous}
+        for entry in current:
+            prior = old.get((entry.employee_id, entry.work_date))
+            if not prior:
+                continue
+            removed = {(a[0], a[1]) for a in prior.allocations}
+            added = {(a[0], a[1]) for a in entry.allocations}
+            if removed != added or prior.daily_status != entry.daily_status:
+                changed_employees.add(entry.employee_id)
+                affected.update(brand for _, brand in removed ^ added)
+
+    track_changes(before_snaps, after_snaps)
+    direct_brands = sorted(brand_map[b] for b in affected if b in brand_map)
+    direct_employees = sorted(emp_map[e] for e in changed_employees if e in emp_map)
 
     repaired_preview = None
     if run_partial_repair and after_summary.error_count > 0:
@@ -311,6 +353,15 @@ def simulate_what_if(
                 )
                 for e in repair_out.entries
             ]
+            # Apply only writes unlocked entries on impacted dates. Preserve
+            # the exact frozen snapshots even if the solver normalizes a status.
+            locked = {(e.employee_id, e.work_date) for e in entries if e.is_locked}
+            repaired_snaps = [
+                snap_by_ed[(e.employee_id, e.work_date)]
+                if e.work_date in frozen_dates or (e.employee_id, e.work_date) in locked else e
+                for e in repaired_snaps
+            ]
+            track_changes(after_snaps, repaired_snaps)
             rep_summary = validator.validate(
                 dates=dates,
                 employees=emp_specs,
@@ -326,6 +377,8 @@ def simulate_what_if(
             )
             changes = []
             for e in repair_out.entries:
+                if e.work_date in frozen_dates or (e.employee_id, e.work_date) in locked:
+                    continue
                 orig = snap_by_ed.get((e.employee_id, e.work_date))
                 orig_cids = {a[0] for a in orig.allocations} if orig else set()
                 new_cids = {a.brand_process_config_id for a in e.allocations}
@@ -347,7 +400,9 @@ def simulate_what_if(
             repaired_preview = {
                 "solver_status": repair_out.solver_status,
                 "duration_ms": repair_out.duration_ms,
-                "coverage_percentage": rep_summary.coverage_percentage,
+                **rep_summary.coverage_metrics(),
+                **delta(rep_summary),
+                "affected_brands": sorted(brand_map[b] for b in affected if b in brand_map),
                 "error_count": rep_summary.error_count,
                 "warning_count": rep_summary.warning_count,
                 "changed_entries_count": len(changes),
@@ -368,29 +423,17 @@ def simulate_what_if(
         "version_id": roster.version_id,
         "scenario_type": scenario_type,
         "before": {
-            "coverage_percentage": before_summary.coverage_percentage,
+            **before_summary.coverage_metrics(),
             "error_count": before_summary.error_count,
             "warning_count": before_summary.warning_count,
         },
         "after": {
-            "coverage_percentage": after_summary.coverage_percentage,
+            **after_summary.coverage_metrics(),
             "error_count": after_summary.error_count,
             "warning_count": after_summary.warning_count,
-            "affected_brands": affected_brands,
-            "affected_employees": affected_employees,
-            "new_conflicts": [
-                {
-                    "date": c.conflict_date.isoformat(),
-                    "severity": c.severity,
-                    "type": c.conflict_type,
-                    "brand_id": c.brand_id,
-                    "process_id": c.process_id,
-                    "employee_id": c.employee_id,
-                    "explanation": c.explanation,
-                }
-                for c in after_summary.conflicts
-                if c.severity == "ERROR"
-            ],
+            "affected_brands": direct_brands,
+            "affected_employees": direct_employees,
+            **delta(after_summary),
         },
         "repaired_preview": repaired_preview,
     }
@@ -560,7 +603,8 @@ def run_partial_repair(
         _, pre_summary = validate_roster(db, roster_id, update_status=False, commit=False)
         target_dates = {c.conflict_date for c in pre_summary.conflicts if c.severity == "ERROR"}
         if not target_dates:
-            return {"status": "NO_REPAIR_NEEDED", "changed_entries": 0, "error_count": 0}
+            return {"status": "NO_REPAIR_NEEDED", "changed_entries": 0, "error_count": 0,
+                    **pre_summary.coverage_metrics()}
 
     frozen_dates = {d for d in dates if d not in target_dates}
 
@@ -642,7 +686,7 @@ def run_partial_repair(
         "status": out.solver_status,
         "duration_ms": out.duration_ms,
         "changed_entries": changed_count,
-        "coverage_percentage": summary.coverage_percentage,
+        **summary.coverage_metrics(),
         "error_count": summary.error_count,
         "warning_count": summary.warning_count,
     }

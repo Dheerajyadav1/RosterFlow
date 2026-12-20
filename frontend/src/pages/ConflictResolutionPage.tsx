@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Sparkles, UserCheck, Wrench, X } from "lucide-react";
 import { Badge, Button, Card } from "@/components/ui/primitives";
@@ -7,6 +7,11 @@ import { api } from "@/services/api";
 import type { BackupRecommendationResponse, RosterConflict } from "@/types/roster";
 
 export const ConflictResolutionPage: React.FC = () => {
+  const { month, activeRoster } = useRosterContext();
+  return <ConflictPanel key={[month, activeRoster?.id, activeRoster?.version_id].join(":")} />;
+};
+
+const ConflictPanel: React.FC = () => {
   const { activeRoster, brands, processes, employees, refreshAll } = useRosterContext();
   const [searchParams, setSearchParams] = useSearchParams();
   const dateFilter = searchParams.get("date");
@@ -16,9 +21,13 @@ export const ConflictResolutionPage: React.FC = () => {
   const autoInspectedKey = useRef<string | null>(null);
 
   const [severityFilter, setSeverityFilter] = useState<"ALL" | "ERROR" | "WARNING">("ALL");
-  const [selectedConflict, setSelectedConflict] = useState<RosterConflict | null>(null);
-  const [backupData, setBackupData] = useState<BackupRecommendationResponse | null>(null);
-  const [aiExplanation, setAiExplanation] = useState<{ source: string; summary: string } | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+  const [inspection, setInspection] = useState<{
+    conflict: RosterConflict;
+    backups: BackupRecommendationResponse | null;
+    explanation: { source: string; summary: string };
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -37,42 +46,61 @@ export const ConflictResolutionPage: React.FC = () => {
       .sort((a, b) => (a.severity === b.severity ? a.conflict_date.localeCompare(b.conflict_date) : a.severity === "ERROR" ? -1 : 1));
   }, [activeRoster, severityFilter, dateFilter, brandFilter, processFilter]);
 
-  const inspectConflict = useCallback(async (conflict: RosterConflict) => {
-    if (!activeRoster) return;
-    setSelectedConflict(conflict);
-    setBackupData(null);
-    setAiExplanation(null);
-    setBusy(true);
-    try {
-      const [expRes, bkRes] = await Promise.all([
-        api.explainConflict(activeRoster.id, conflict.id),
-        conflict.brand_id && conflict.process_id
-          ? api.recommendBackups(activeRoster.id, conflict.conflict_date, conflict.brand_id, conflict.process_id)
-          : Promise.resolve(null),
-      ]);
-      setAiExplanation(expRes);
-      setBackupData(bkRes);
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Failed to load conflict recommendations");
-    } finally {
-      setBusy(false);
+  const selectedConflict = openConflicts.find(c => c.id === selectedId);
+  const currentInspection = inspection?.conflict === selectedConflict ? inspection : null;
+  const backupData = currentInspection?.backups;
+  const aiExplanation = currentInspection?.explanation;
+
+  const inspectConflict = (conflict: RosterConflict) => {
+    if (conflict.id === selectedId || busy) return;
+    setInspection(null);
+    setStatusMsg(null);
+    setSelectedId(conflict.id);
+  };
+
+  useEffect(() => {
+    let current = true;
+    setInspection(null);
+    if (!activeRoster || !selectedConflict) {
+      setSelectedId(null);
+      setInspecting(false);
+      return;
     }
-  }, [activeRoster]);
+    const c = selectedConflict;
+    setInspecting(true);
+    const gap = c.severity === "ERROR" && ["COVERAGE_GAP", "UNDERSTAFFED_PROCESS"].includes(c.conflict_type);
+    Promise.all([
+      api.explainConflict(activeRoster.id, c.id),
+      gap && c.brand_id && c.process_id
+        ? api.recommendBackups(activeRoster.id, c.conflict_date, c.brand_id, c.process_id)
+        : Promise.resolve(null),
+    ]).then(([explanation, backups]) => {
+      if (!current) return;
+      setInspection({ conflict: c, explanation, backups });
+    }).catch(err => {
+      if (current) setStatusMsg(err instanceof Error ? err.message : "Failed to load recommendations");
+    }).finally(() => {
+      if (current) setInspecting(false);
+    });
+    return () => { current = false; };
+  }, [activeRoster, selectedConflict]);
 
   useEffect(() => {
     if (!hasFocusFilter || !activeRoster || openConflicts.length === 0) return;
     const key = `${activeRoster.id}|${dateFilter ?? ""}|${brandFilter ?? ""}|${processFilter ?? ""}`;
     if (autoInspectedKey.current === key) return;
     autoInspectedKey.current = key;
-    void inspectConflict(openConflicts[0]);
-  }, [hasFocusFilter, activeRoster, openConflicts, dateFilter, brandFilter, processFilter, inspectConflict]);
+    setSelectedId(openConflicts[0].id);
+  }, [hasFocusFilter, activeRoster, openConflicts, dateFilter, brandFilter, processFilter]);
 
   const applyCandidate = async (candidateId: number) => {
-    if (!activeRoster || !backupData) return;
+    if (!activeRoster || !selectedConflict || !backupData || busy || inspecting || isPublished) return;
     setBusy(true);
     setStatusMsg(null);
     try {
       await api.applyBackup(activeRoster.id, {
+        conflict_id: selectedConflict.id,
+        expected_version_id: activeRoster.version_id,
         target_date: backupData.target_date,
         brand_id: backupData.brand_id,
         process_id: backupData.process_id,
@@ -80,11 +108,13 @@ export const ConflictResolutionPage: React.FC = () => {
         lock_assignment: true,
       });
       setStatusMsg("Backup assigned and roster revalidated successfully.");
-      setSelectedConflict(null);
-      setBackupData(null);
+      setSelectedId(null);
+      setInspection(null);
       await refreshAll();
     } catch (err) {
+      setSelectedId(null);
       setStatusMsg(err instanceof Error ? err.message : "Failed to apply backup");
+      await refreshAll();
     } finally {
       setBusy(false);
     }
@@ -101,7 +131,7 @@ export const ConflictResolutionPage: React.FC = () => {
         coverage_percentage: number;
       };
       setStatusMsg(
-        `Partial repair adjusted ${res.changed_entries} entries. Coverage: ${res.coverage_percentage}%, Remaining errors: ${res.error_count}.`
+        `Partial repair adjusted ${res.changed_entries} entries. Slot coverage: ${res.coverage_percentage}%, Remaining errors: ${res.error_count}.`
       );
       await refreshAll();
     } catch (err) {
@@ -128,7 +158,7 @@ export const ConflictResolutionPage: React.FC = () => {
             onChange={(e) => setSeverityFilter(e.target.value as "ALL" | "ERROR" | "WARNING")}
             className="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs"
           >
-            <option value="ALL">All Severities ({openConflicts.length})</option>
+            <option value="ALL">All Severities</option>
             <option value="ERROR">Errors Only</option>
             <option value="WARNING">Preference Warnings</option>
           </select>
@@ -184,6 +214,9 @@ export const ConflictResolutionPage: React.FC = () => {
             <div className="divide-y divide-slate-100 max-h-[650px] overflow-y-auto">
               {openConflicts.map((c) => (
                 <div
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={e => { if (e.key === "Enter") inspectConflict(c); }}
                   key={c.id}
                   onClick={() => inspectConflict(c)}
                   className={`cursor-pointer p-3.5 transition-colors hover:bg-slate-50 ${
@@ -241,7 +274,7 @@ export const ConflictResolutionPage: React.FC = () => {
                 </div>
               )}
 
-              {busy && <div className="text-xs text-slate-500">Evaluating eligible backup candidates...</div>}
+              {inspecting && <div className="text-xs text-slate-500">Evaluating eligible backup candidates...</div>}
 
               {backupData && (
                 <div className="space-y-2.5">

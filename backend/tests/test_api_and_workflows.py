@@ -27,6 +27,11 @@ def test_seed_dataset_and_initial_feasible_roster(client, db_session):
     assert roster.status == "VALIDATED"
     assert roster.summary_metrics["error_count"] == 0
     assert roster.summary_metrics["coverage_percentage"] == 100.0
+    analysis = client.get(f"/api/rosters/{roster.id}/coverage-analysis").json()
+    cells = [c for row in analysis["rows"] for c in row["daily"] if c["required"]]
+    assert analysis["metrics"]["required_process_days"] == len(cells)
+    assert analysis["metrics"]["covered_slots"] == sum(min(c["actual"], c["required"]) for c in cells)
+    assert all(roster.summary_metrics[k] == v for k, v in analysis["metrics"].items())
 
 
 def test_full_api_workflow_edits_backups_simulation_and_publish(client, db_session):
@@ -123,9 +128,15 @@ def test_full_api_workflow_edits_backups_simulation_and_publish(client, db_sessi
         )
         assert apply_res.status_code == 200
 
+    replay = client.post(f"/api/rosters/{roster_id}/backups/apply", json={
+        "target_date": "2027-01-14", "brand_id": aura.id, "process_id": ac["process_id"],
+        "candidate_employee_id": top_candidate_id, "conflict_id": ac["id"],
+    })
+    assert replay.status_code == 409
     post_conflicts = client.get(f"/api/rosters/{roster_id}/conflicts?severity=ERROR").json()
     assert len(post_conflicts) == 0
 
+    original = client.get(f"/api/rosters/{roster_id}").json()
     sim_res = client.post(
         f"/api/rosters/{roster_id}/simulate",
         json={
@@ -136,6 +147,9 @@ def test_full_api_workflow_edits_backups_simulation_and_publish(client, db_sessi
     )
     assert sim_res.status_code == 200
     sim_body = sim_res.json()
+    assert client.get(f"/api/rosters/{roster_id}").json() == original
+    assert len(sim_body["after"]["new_conflicts"]) == sim_body["after"]["error_count"]
+    assert sim_body["after"]["resolved_conflicts"] == []
     stale_preview = client.post(f"/api/rosters/{roster_id}/simulate/apply", json={
         "scenario_type": "EMPLOYEE_LEAVE",
         "params": {"employee_id": emp2.id, "start_date": "2027-01-16", "end_date": "2027-01-16"},
@@ -262,3 +276,51 @@ def test_isolated_reviewer_workspaces(client, db_session):
     assert client.post(f"/api/rosters/{roster_c_id}/publish", json={}, headers={"X-Workspace-Id": "sandbox-c"}).status_code == 200
     blocked = client.post("/api/demo/scenarios/single_resource_leave", headers={"X-Workspace-Id": "sandbox-c"})
     assert blocked.status_code == 409
+
+
+def test_new_sandbox_retries_only_incomplete_seed(client, db_session, monkeypatch):
+    from app.scheduling.solver_service import RosterSolverService
+
+    solve = RosterSolverService.solve
+    calls = []
+
+    def incomplete_first_run(self, data):
+        out = solve(self, data)
+        calls.append(data.month)
+        if len(calls) == 1:
+            # Emulate a feasible incumbent with an uncovered specialist day.
+            employee = next(e for e in data.employees if e.employee_code == "EMP-002")
+            shift = next(e for e in out.entries if e.employee_id == employee.id and e.work_date.day == 14)
+            shift.daily_status = "WEEKLY_OFF"
+            shift.allocations.clear()
+            shift.total_workload_units = 0
+            out.notes = "Stage 1 coverage=FEASIBLE"
+        return out
+
+    monkeypatch.setattr(RosterSolverService, "solve", incomplete_first_run)
+    seed_database(db_session)
+    path = "/api/rosters?month=2027-01"
+    source = client.get(path).json()[0]
+    assert source["summary_metrics"]["missing_slots"] > 0
+    headers = {"X-Workspace-Id": "seed-retry"}
+    sandbox = client.get(path, headers=headers).json()[0]
+    assert sandbox["status"] == "VALIDATED"
+    assert sandbox["summary_metrics"]["error_count"] == 0
+    assert client.get(path, headers=headers).json()[0] == sandbox
+    assert client.get(path).json()[0] == source
+    assert len(calls) == 2
+
+    # A repair on a day already missing staff can improve on the original.
+    base = f"/api/rosters/{source['id']}"
+    original = client.get(base).json()
+    shift = next(e for e in original["entries"] if e["work_date"] == "2027-01-14"
+                 and e["daily_status"] == "WEEKLY_OFF")
+    request = {"scenario_type": "WEEKLY_OFF_CHANGE",
+               "params": {"employee_id": shift["employee_id"], "target_date": shift["work_date"]}}
+    preview = client.post(base + "/simulate", json=request).json()
+    assert preview["after"]["new_conflicts"] == []
+    assert preview["after"]["affected_brands"] == []
+    assert preview["repaired_preview"]["resolved_conflicts"]
+    assert preview["repaired_preview"]["coverage_percentage"] > preview["before"]["coverage_percentage"]
+    assert all(c["work_date"] == shift["work_date"] for c in preview["repaired_preview"]["changes"])
+    assert client.get(base).json() == original

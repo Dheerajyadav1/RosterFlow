@@ -51,3 +51,10 @@ Executed in chained CP-SAT stages with warm-start hints:
 - Blocking `ERROR`s: `COVERAGE_GAP`, `UNDERSTAFFED_PROCESS`, `LEAVE_CONFLICT`, `INCOMPATIBLE_SHIFT`, `UNAUTHORIZED_ALLOCATION`, `EMPLOYEE_OVERLOAD`, `DUPLICATE_ASSIGNMENT`, `WEEKLY_OFF_VIOLATION`, `CONSECUTIVE_DAYS_EXCEEDED`, `MULTI_BRAND_RIPPLE`.
 - Non-blocking `WARNING`s: `PREFERENCE_VIOLATION`, `CLOSED_PROCESS_ASSIGNMENT`, `IDLE_WORKING_DAY`.
 - Publication (`DRAFT`/`VALIDATED` → `PUBLISHED`) is strictly blocked whenever `error_count > 0`.
+
+
+### Full coverage search and validation
+
+For generation without repair deviations, CP-SAT first tries a clone of the model with total unmet demand constrained to zero. This gives constraint propagation a chance to find a complete plan before searching over partial schedules. The probe uses at most 45% of the first stage's nominal 70% time allocation. If it cannot return a solution, the original model retains its slack variables and uses the remaining first-stage budget. A timeout does not prove a shortage. The remaining stages retain the best known coverage while optimizing changes and soft goals. Timing includes model building and solver overhead, and a time budget does not guarantee identical assignments or warning counts.
+
+A generation result passes through the independent validator. Initial seed and shared reset use the same guided shifts. Sandboxes normally clone and revalidate the latest active shared roster. For version-one January 2027 seed drafts with errors, an unproven first-stage result, no entry locks and a system seed audit, initialization can retry once in a new workspace. A failed retry falls back to cloning the original with visible errors. Existing workspaces never enter that path.

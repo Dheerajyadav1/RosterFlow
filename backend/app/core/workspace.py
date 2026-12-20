@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.models.roster import Roster, RosterAuditLog, RosterEntry, SchedulingRun
 from app.models.rules import CoverageOverride, EmployeeAbsence, PublicHoliday
 from app.services.draft_service import copy_draft_entries
-from app.services.roster_service import validate_roster
+from app.services.roster_service import generate_roster, validate_roster
 
 WS_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,48}$")
 _WS_LOCKS: dict[str, threading.Lock] = {}
@@ -41,6 +41,43 @@ def require_shared_editor(request: Request, workspace_id: str = Depends(get_work
     return workspace_id
 
 
+def _recover_incomplete_seed(db: Session, src: Roster, workspace_id: str) -> bool:
+    """Retry only an untouched, time-limited seed in a brand-new workspace."""
+    if (src.month != "2027-01" or src.version_id != 1 or src.status != "DRAFT"
+            or not src.summary_metrics.get("error_count")
+            or not any("Stage 1 coverage=FEASIBLE" in (run.notes or "") for run in src.scheduling_runs)
+            or any(e.is_locked for e in src.entries)):
+        return False
+    seeded = db.scalar(select(RosterAuditLog.id).where(
+        RosterAuditLog.roster_id == src.id, RosterAuditLog.actor == "system_seed",
+        RosterAuditLog.action_type == "GENERATE_ROSTER",
+    ))
+    if not seeded:
+        return False
+
+    from app.models.org import Employee
+    from scripts.seed import _demo_shifts
+
+    employees = {e.employee_code: e for e in db.scalars(select(Employee))}
+    # Keep calendar cloning and initialization atomic. If a complete solution
+    # cannot be verified, fall back to the actual baseline (including gaps).
+    try:
+        with db.begin_nested() as attempt:
+            roster, _, summary = generate_roster(
+                db, month=src.month, workspace_id=workspace_id, actor="system_seed",
+                initial_entries=_demo_shifts(db, employees, src.month), commit=False,
+            )
+            if not summary.is_publishable:
+                attempt.rollback()
+                return False
+            validate_roster(db, roster.id, commit=False)
+            return True
+    except HTTPException as exc:
+        if exc.status_code != 422:
+            raise
+        return False
+
+
 def ensure_workspace_initialized(db: Session, workspace_id: str) -> None:
     """
     If a reviewer uses an isolated workspace_id != 'default' for the first time,
@@ -56,6 +93,10 @@ def ensure_workspace_initialized(db: Session, workspace_id: str) -> None:
 
     lock = _get_workspace_lock(workspace_id)
     with lock:
+        # Other first-page requests may already have completed initialization.
+        # Avoid holding an advisory lock through response serialization.
+        if _workspace_has_data(db, workspace_id):
+            return
         bind = db.get_bind()
         if bind is not None and bind.dialect.name == "postgresql":
             db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"rosterflow_ws_{workspace_id}"})
@@ -106,6 +147,8 @@ def ensure_workspace_initialized(db: Session, workspace_id: str) -> None:
         ).all()
 
         for src in default_rosters:
+            if _recover_incomplete_seed(db, src, workspace_id):
+                continue
             cloned = Roster(
                 workspace_id=workspace_id,
                 month=src.month,

@@ -46,7 +46,25 @@ class ValidationSummary:
     covered_slots: int
     coverage_percentage: float
     is_publishable: bool
+    required_process_days: int
+    covered_process_days: int
     eligible_staffing: Dict[Tuple[int, date], int] = field(default_factory=dict)
+
+    def coverage_metrics(self) -> Dict[str, Any]:
+        return {
+            "coverage_percentage": self.coverage_percentage,
+            "staffing_slot_coverage_percentage": self.coverage_percentage,
+            "missing_slots": self.total_required_slots - self.covered_slots,
+            "covered_slots": self.covered_slots,
+            "total_required_slots": self.total_required_slots,
+            "covered_process_days": self.covered_process_days,
+            "required_process_days": self.required_process_days,
+            "process_day_coverage_percentage": percentage(self.covered_process_days, self.required_process_days),
+        }
+
+
+def percentage(met: int, required: int) -> float:
+    return round(100 * met / required, 2) if required else 100.0
 
 
 class IndependentValidatorService:
@@ -365,6 +383,7 @@ class IndependentValidatorService:
         # Capped coverage calculation: satisfied_slots = sum(min(actual, req)) / sum(req)
         total_required_slots = 0
         covered_slots = 0
+        required_days = covered_days = 0
         gap_by_emp_day: Dict[Tuple[int, date], List[Tuple[int, str]]] = defaultdict(list)
 
         primary_by_cfg: Dict[int, List[int]] = defaultdict(list)
@@ -378,6 +397,8 @@ class IndependentValidatorService:
                 if not operating or req <= 0:
                     continue
                 actual = cfg_coverage.get((c_id, d), 0)
+                required_days += 1
+                covered_days += int(actual >= req)
                 total_required_slots += req
                 covered_slots += min(actual, req)
 
@@ -445,7 +466,7 @@ class IndependentValidatorService:
 
         error_count = sum(1 for c in conflicts if c.severity == "ERROR")
         warning_count = sum(1 for c in conflicts if c.severity == "WARNING")
-        cov_pct = round((covered_slots / total_required_slots) * 100.0, 2) if total_required_slots > 0 else 100.0
+        cov_pct = percentage(covered_slots, total_required_slots)
 
         return ValidationSummary(
             conflicts=conflicts,
@@ -453,6 +474,8 @@ class IndependentValidatorService:
             warning_count=warning_count,
             total_required_slots=total_required_slots,
             covered_slots=covered_slots,
+            required_process_days=required_days,
+            covered_process_days=covered_days,
             coverage_percentage=cov_pct,
             is_publishable=(error_count == 0),
             eligible_staffing=dict(cfg_coverage),

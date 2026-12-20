@@ -415,9 +415,7 @@ def sync_conflicts_and_metrics(
     backup_assignments = sum(1 for e in entries for a in e.allocations if a.allocation_source == "BACKUP")
 
     roster.summary_metrics = {
-        "coverage_percentage": summary.coverage_percentage,
-        "total_required_slots": summary.total_required_slots,
-        "covered_slots": summary.covered_slots,
+        **summary.coverage_metrics(),
         "error_count": summary.error_count,
         "warning_count": summary.warning_count,
         "is_publishable": summary.is_publishable,
@@ -455,9 +453,7 @@ def lock_editable_roster(db: Session, roster_id: int) -> Roster:
     return roster
 
 
-def validate_roster(db: Session, roster_id: int, update_status: bool = True, *, commit: bool = True) -> Tuple[Roster, ValidationSummary]:
-    roster = lock_editable_roster(db, roster_id)
-
+def evaluate_roster(db: Session, roster: Roster) -> ValidationSummary:
     (
         dates,
         emp_specs,
@@ -494,6 +490,12 @@ def validate_roster(db: Session, roster_id: int, update_status: bool = True, *, 
         trailing_off_rest=trailing_off_rest,
     )
 
+    return summary
+
+
+def validate_roster(db: Session, roster_id: int, update_status: bool = True, *, commit: bool = True) -> Tuple[Roster, ValidationSummary]:
+    roster = lock_editable_roster(db, roster_id)
+    summary = evaluate_roster(db, roster)
     sync_conflicts_and_metrics(db, roster, summary)
 
     if update_status and roster.status != "PUBLISHED":
@@ -513,7 +515,7 @@ def validate_roster(db: Session, roster_id: int, update_status: bool = True, *, 
         entity_type="Roster",
         entity_id=roster.id,
         details={
-            "coverage_percentage": summary.coverage_percentage,
+            **summary.coverage_metrics(),
             "error_count": summary.error_count,
             "warning_count": summary.warning_count,
         },
@@ -546,6 +548,7 @@ def generate_roster(
     actor: str = "operations_manager",
     workspace_id: str = "default",
     initial_entries: Tuple[BaselineEntrySpec, ...] = (),
+    *, commit: bool = True,
 ) -> Tuple[Roster, SchedulingRun, ValidationSummary]:
     lock = _acquire_generation_lock(workspace_id, month)
     try:
@@ -730,11 +733,14 @@ def generate_roster(
                 "revision": next_rev,
                 "solver_status": output.solver_status,
                 "duration_ms": output.duration_ms,
-                "coverage_percentage": summary.coverage_percentage,
+                **summary.coverage_metrics(),
                 "error_count": summary.error_count,
             },
         )
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(roster)
         db.refresh(run)
         return roster, run, summary

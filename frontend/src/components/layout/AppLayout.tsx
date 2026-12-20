@@ -149,7 +149,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                   Rev {activeRoster.revision_number} • {activeRoster.status}
                 </Badge>
                 <Badge tone={errorCount === 0 ? "success" : "danger"}>
-                  {activeRoster.summary_metrics?.coverage_percentage ?? 0}% Coverage • {errorCount} Error(s)
+                  {activeRoster.summary_metrics?.coverage_percentage ?? 0}% Slot coverage • {errorCount} Error(s)
                 </Badge>
               </div>
             )}

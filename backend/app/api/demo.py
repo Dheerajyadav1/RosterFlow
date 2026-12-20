@@ -2,7 +2,6 @@ from datetime import date
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -74,7 +73,7 @@ def api_reset_demo(
 
 
 @router.post("/scenarios/{scenario_key}")
-async def api_trigger_scenario(
+def api_trigger_scenario(
     scenario_key: str,
     workspace_id: str = Depends(get_workspace_id),
     db: Session = Depends(get_db),
@@ -82,7 +81,7 @@ async def api_trigger_scenario(
     ensure_workspace_initialized(db, workspace_id)
 
     if scenario_key == "normal":
-        res = await run_in_threadpool(_reset_single_workspace, db, workspace_id)
+        res = _reset_single_workspace(db, workspace_id)
         roster = db.scalar(
             select(Roster)
             .where(Roster.workspace_id == workspace_id, Roster.month == "2027-01")
@@ -91,7 +90,9 @@ async def api_trigger_scenario(
         return {
             "scenario": "normal",
             "workspace_id": workspace_id,
-            "message": "Clean baseline Jan 2027 dataset & validated feasible roster restored.",
+            "message": ("January baseline restored and validated without blocking errors."
+                        if roster and roster.summary_metrics.get("error_count") == 0
+                        else "Baseline restored with unresolved issues. Review conflicts before publishing."),
             "roster_id": roster.id if roster else None,
             "details": res,
         }
@@ -179,7 +180,7 @@ async def api_trigger_scenario(
         }
 
     if scenario_key == "backup_recovery":
-        repair_res = await run_in_threadpool(run_partial_repair, db, roster_id=roster.id, target_dates=None)
+        repair_res = run_partial_repair(db, roster_id=roster.id, target_dates=None)
         log_audit(db, roster.id, "DEMO_RECOVERY", "Roster", roster.id, repair_res, workspace_id=workspace_id)
         db.commit()
         return {

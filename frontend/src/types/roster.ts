@@ -111,6 +111,11 @@ export interface RosterSummary {
   version_id: number;
   summary_metrics: {
     coverage_percentage?: number;
+    staffing_slot_coverage_percentage?: number;
+    process_day_coverage_percentage?: number;
+    covered_process_days?: number;
+    required_process_days?: number;
+    missing_slots?: number;
     total_required_slots?: number;
     covered_slots?: number;
     error_count?: number;
@@ -206,6 +211,7 @@ export interface CoverageAnalysisRow {
 }
 
 export interface CoverageAnalysisResponse {
+  metrics?: RosterSummary["summary_metrics"];
   roster_id: number;
   month: string;
   dates: string[];
@@ -250,12 +256,19 @@ export interface AuditLog {
   created_at: string;
 }
 
+interface ConflictDelta {
+  new_conflicts: Array<{ date: string; explanation: string }>;
+  resolved_conflicts: Array<{ date: string; explanation: string }>;
+  persisting_error_count: number;
+  affected_brands: string[];
+}
+
 export interface WhatIfResponse {
   version_id: number;
   roster_id: number;
   scenario_type: string;
   before: { coverage_percentage: number; error_count: number; warning_count: number };
-  after: {
+  after: ConflictDelta & {
     coverage_percentage: number;
     error_count: number;
     warning_count: number;
@@ -271,7 +284,7 @@ export interface WhatIfResponse {
       explanation: string;
     }>;
   };
-  repaired_preview: {
+  repaired_preview: ConflictDelta & {
     solver_status: string;
     duration_ms: number;
     coverage_percentage: number;

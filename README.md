@@ -10,6 +10,8 @@ Unlike static calendar spreadsheets, RosterFlow separates **brand-process operat
 
 ## 1. Quick Start (One-Command Docker Startup)
 
+Check the database target before starting Compose. A repository `.env` can redirect the initializer to a hosted database. For an isolated demonstration with local PostgreSQL, use the [disposable verification commands](docs/qa.md#reproduce-in-powershell).
+
 ### Prerequisites
 - Docker and Docker Compose (`docker compose` or `docker-compose`)
 
@@ -104,7 +106,9 @@ See [docs/architecture.md](docs/architecture.md) and [docs/scheduling-logic.md](
 
 - **Rule Precedence (`policy_resolver.py`):** Shared deterministically by both CP-SAT and the validator: `Employee override > Pod configuration > Company default`.
 - **Daily Statuses & `STANDBY` Semantics:** Supports `WORKING`, `STANDBY` (eligible `RELIEF` agents on duty without an active assignment), `WEEKLY_OFF`, `PLANNED_LEAVE`, `COMP_OFF`, `PUBLIC_HOLIDAY_OFF`, and `UNAVAILABLE`. `STANDBY` does **not** count toward mandatory weekly-off rest quotas (`weekly_off_count`), ensuring relief agents always receive full weekly rest, while `max_consecutive_days` counts active `WORKING` shifts.
-- **Capped Coverage Calculation:** `coverage_pct = sum(min(actual, required)) / sum(required) * 100`. Overstaffing on one brand never hides understaffing elsewhere; zero-demand days are excluded cleanly.
+- **Staffing slots.** For each required brand, process and date, count the smaller of eligible assignments and required staff. Divide the total filled slots by total demand.
+- **Fully staffed process-days.** Divide the count of required combinations at or above demand by all required combinations. A process with one of three agents contributes one filled slot and zero fully staffed process-days. Both measures exclude closed and zero-demand combinations, round to two decimal places and return 100% when nothing is required.
+- **Errors and shortages.** A gap can represent multiple missing agents. A separate ripple finding can describe several gaps. Only the slot deficit measures missing staff. See the [API notes and verification report](docs/qa.md).
 - **Lexicographic CP-SAT Optimization:**
   1. Minimize uncovered mandatory staffing (`unmet` slack variables).
   2. Minimize deviations from baseline schedule during localized partial repair.

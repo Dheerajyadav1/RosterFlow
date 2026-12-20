@@ -286,7 +286,7 @@ export const EditEntryDrawer: React.FC<EditEntryDrawerProps> = ({
               ) : (
                 <AlertCircle className="h-4 w-4" />
               )}
-              Validation Result: {impactSummary.coverage}% Coverage • {impactSummary.errors} Error(s) • {impactSummary.warnings} Warning(s)
+              Validation Result: {impactSummary.coverage}% Slot coverage • {impactSummary.errors} Error(s) • {impactSummary.warnings} Warning(s)
             </div>
           </div>
         )}

@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -29,7 +30,7 @@ const SCENARIOS = [
   {
     key: "normal",
     label: "1. Normal Operations Baseline",
-    desc: "Clean Jan 2027 dataset with 100% feasible coverage across all 20 brands.",
+    desc: "Restore the January 2027 baseline and check validated coverage and remaining gaps.",
   },
   {
     key: "single_resource_leave",
@@ -54,12 +55,22 @@ const SCENARIOS = [
 ];
 
 export const OverviewPage: React.FC = () => {
-  const { activeRoster, month, setMonth, pods, employees, brands, processes, refreshAll } = useRosterContext();
+  const { activeRoster, isLoadingRoster, rosterLoadFailed, month, setMonth, pods, employees, brands, processes, refreshAll } = useRosterContext();
   const [scenarioMsg, setScenarioMsg] = useState<string | null>(null);
   const [runningKey, setRunningKey] = useState<string | null>(null);
   const isDemoMonth = month === "2027-01";
 
-  const metrics = activeRoster?.summary_metrics;
+  const stored = activeRoster?.summary_metrics;
+  // Old drafts predate process-day counters. Do not rewrite revision history.
+  const legacy = useQuery({
+    queryKey: ["coverage-analysis", activeRoster?.id],
+    queryFn: () => api.getCoverageAnalysis(activeRoster!.id),
+    enabled: !!activeRoster && stored?.required_process_days == null &&
+      (activeRoster.status === "DRAFT" || activeRoster.status === "VALIDATED"),
+  });
+  const metrics = useMemo(() => stored && stored.required_process_days == null &&
+    legacy.data?.metrics && activeRoster?.status !== "PUBLISHED" && activeRoster?.status !== "ARCHIVED"
+    ? { ...stored, ...legacy.data.metrics } : stored, [stored, legacy.data, activeRoster?.status]);
 
   const podChartData = useMemo(() => {
     if (!activeRoster) return [];
@@ -164,14 +175,22 @@ export const OverviewPage: React.FC = () => {
 
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Monthly Coverage</span>
+            <span title="Each filled staffing slot counts up to the required headcount per process and date.">Staffing slot coverage</span>
             <CheckCircle2 className="h-4 w-4 text-indigo-600" />
           </div>
           <div className="mt-2 text-2xl font-semibold text-slate-900">
-            {metrics?.coverage_percentage ?? 0}%
+            {metrics ? (metrics.coverage_percentage + "%") : "N/A"}
           </div>
           <div className="mt-1 text-xs text-slate-500">
-            {metrics?.covered_slots ?? 0} / {metrics?.total_required_slots ?? 0} required process-days met
+            {metrics ? metrics.covered_slots + " / " + metrics.total_required_slots + " staffing slots filled"
+              : rosterLoadFailed ? "Unable to load roster. Refresh to retry."
+              : isLoadingRoster ? "Loading roster..." : "Generate a roster in the planner."}
+            {metrics?.missing_slots != null && <> ({metrics.missing_slots} missing)</>}
+            {metrics?.required_process_days != null && (
+              <span className="block" title="A required brand, process and date counts only when fully staffed. Closed and zero-demand days are excluded.">
+                Process-days: {metrics.covered_process_days} / {metrics.required_process_days} ({metrics.process_day_coverage_percentage}%)
+              </span>
+            )}
           </div>
         </Card>
 

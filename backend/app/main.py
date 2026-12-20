@@ -40,7 +40,7 @@ def health():
 
 @app.get("/api/ready", tags=["System"])
 def ready(db: Session = Depends(get_db)):
-    db.execute(text("SELECT 1"))
+    db.execute(text("SELECT id FROM rosters LIMIT 0"))
     # Verify OR-Tools initializes cleanly
     _ = cp_model.CpModel()
     return {"status": "ready", "database": "connected", "ortools": "available"}

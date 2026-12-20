@@ -75,7 +75,7 @@ async def api_generate_roster(
     workspace_id: str = Depends(get_workspace_id),
     db: Session = Depends(get_db),
 ):
-    ensure_workspace_initialized(db, workspace_id)
+    await run_in_threadpool(ensure_workspace_initialized, db, workspace_id)
     roster, run, summary = await run_in_threadpool(
         generate_roster,
         db,
@@ -88,7 +88,7 @@ async def api_generate_roster(
         "roster": RosterSummaryOut.model_validate(roster),
         "scheduling_run": SchedulingRunOut.model_validate(run),
         "validation": {
-            "coverage_percentage": summary.coverage_percentage,
+            **summary.coverage_metrics(),
             "error_count": summary.error_count,
             "warning_count": summary.warning_count,
             "is_publishable": summary.is_publishable,
@@ -141,10 +141,11 @@ def get_coverage_analysis(
         .where(RosterEntry.roster_id == roster_id)
     ).all()
 
-    actual_map = IndependentValidatorService().validate(
+    summary = IndependentValidatorService().validate(
         dates, employees, cfg_specs, allocations, absences, holiday_set,
         _entries_to_snapshots(entries), pod_rules, company_rule, prior_work, prior_rest,
-    ).eligible_staffing
+    )
+    actual_map = summary.eligible_staffing
 
     brand_map = {b.id: b for b in db.scalars(select(Brand)).all()}
     proc_map = {p.id: p for p in db.scalars(select(Process)).all()}
@@ -186,7 +187,7 @@ def get_coverage_analysis(
             }
         )
 
-    return {"roster_id": roster.id, "month": roster.month, "dates": [d.isoformat() for d in dates], "rows": rows}
+    return {"roster_id": roster.id, "month": roster.month, "dates": [d.isoformat() for d in dates], "rows": rows, "metrics": summary.coverage_metrics()}
 
 
 @router.post("/{roster_id}/validate")
@@ -204,7 +205,7 @@ def api_validate_roster(
         "roster": RosterSummaryOut.model_validate(roster),
         "error_count": summary.error_count,
         "warning_count": summary.warning_count,
-        "coverage_percentage": summary.coverage_percentage,
+        **summary.coverage_metrics(),
         "is_publishable": summary.is_publishable,
     }
 
@@ -255,7 +256,7 @@ def api_update_entry(
     return {
         "entry": RosterEntryOut.model_validate(entry),
         "validation": {
-            "coverage_percentage": summary.coverage_percentage,
+            **summary.coverage_metrics(),
             "error_count": summary.error_count,
             "warning_count": summary.warning_count,
             "is_publishable": summary.is_publishable,
@@ -350,6 +351,8 @@ def api_apply_backup(
         brand_id=payload.brand_id,
         process_id=payload.process_id,
         candidate_employee_id=payload.candidate_employee_id,
+        conflict_id=payload.conflict_id,
+        expected_version_id=payload.expected_version_id,
         lock_assignment=payload.lock_assignment,
     )
 
@@ -361,7 +364,7 @@ async def api_simulate_what_if(
     workspace_id: str = Depends(get_workspace_id),
     db: Session = Depends(get_db),
 ):
-    ensure_workspace_initialized(db, workspace_id)
+    await run_in_threadpool(ensure_workspace_initialized, db, workspace_id)
     _require_workspace_roster(db, roster_id, workspace_id)
     return await run_in_threadpool(
         simulate_what_if,
@@ -380,7 +383,7 @@ async def api_apply_what_if(
     workspace_id: str = Depends(get_workspace_id),
     db: Session = Depends(get_db),
 ):
-    ensure_workspace_initialized(db, workspace_id)
+    await run_in_threadpool(ensure_workspace_initialized, db, workspace_id)
     _require_workspace_roster(db, roster_id, workspace_id)
     return await run_in_threadpool(
         apply_what_if_change,
@@ -400,7 +403,7 @@ async def api_partial_repair(
     workspace_id: str = Depends(get_workspace_id),
     db: Session = Depends(get_db),
 ):
-    ensure_workspace_initialized(db, workspace_id)
+    await run_in_threadpool(ensure_workspace_initialized, db, workspace_id)
     _require_workspace_roster(db, roster_id, workspace_id)
     dates_set = set(payload.target_dates) if payload.target_dates else None
     return await run_in_threadpool(run_partial_repair, db, roster_id=roster_id, target_dates=dates_set)

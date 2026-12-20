@@ -143,6 +143,7 @@ def test_capped_coverage_prevents_overstaffing_hiding_understaffing():
     assert summary.total_required_slots == 2
     assert summary.covered_slots == 1
     assert summary.coverage_percentage == 50.0
+    assert summary.coverage_metrics()["covered_process_days"] == 1
     assert summary.error_count == 1
 
 
@@ -360,3 +361,39 @@ def test_locked_assignments_and_partial_regeneration():
     assert jan4_p.daily_status == "WORKING"
     assert jan4_p.is_locked is True
     assert jan5_r.daily_status == "WORKING"
+
+
+def test_slot_and_process_day_denominators():
+    day = date(2027, 1, 10)
+    cfgs = [_cfg(1, 1, 1, min_cov=4), _cfg(2, 2, 1), _cfg(3, 3, 1, overrides={day: 0}),
+            _cfg(4, 4, 1, cal="ALL_EXCEPT_HOLIDAYS")]
+    staff = [_emp(1, "A"), _emp(2, "B")]
+    allocs = [AllocationSpec(1, 1, 1, 1, "PRIMARY"), AllocationSpec(1, 2, 2, 1, "PRIMARY"),
+              AllocationSpec(2, 2, 2, 1, "PRIMARY")]
+    entries = [EntrySnapshot(1, day, "WORKING", [(1, 1, 1, "PRIMARY", 4), (2, 2, 1, "PRIMARY", 4)]),
+               EntrySnapshot(2, day, "WORKING", [(2, 2, 1, "PRIMARY", 4)])]
+    validator = IndependentValidatorService()
+    result = validator.validate([day], staff, cfgs, allocs, [], {day}, entries)
+    metrics = result.coverage_metrics()
+    assert metrics["total_required_slots"] == 5
+    assert metrics["covered_slots"] == 2
+    assert metrics["missing_slots"] == 3
+    assert metrics["staffing_slot_coverage_percentage"] == 40
+    assert result.error_count == 1
+    assert metrics["required_process_days"] == 2
+    assert metrics["covered_process_days"] == 1
+    assert metrics["process_day_coverage_percentage"] == 50
+    empty = validator.validate([day], [], cfgs[2:], [], [], {day}, []).coverage_metrics()
+    assert empty["total_required_slots"] == empty["required_process_days"] == 0
+    assert empty["process_day_coverage_percentage"] == empty["staffing_slot_coverage_percentage"] == 100
+
+
+def test_solver_reports_slots_separately_from_gap_records():
+    out = RosterSolverService().solve(SolverInput(
+        month="2027-01", dates=[date(2027, 1, 10)], employees=[_emp(1, "A")],
+        configs=[_cfg(1, 1, 1, min_cov=3)], allocations=[AllocationSpec(1, 1, 1, 1, "PRIMARY")],
+        absences=[], public_holidays=set(),
+    ))
+    assert len(out.unmet_demands) == 1
+    assert out.unmet_demands[0].shortage == 2
+    assert "unmet slots=2; gap process-days=1" in out.notes
