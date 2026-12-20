@@ -43,3 +43,12 @@ docs/interview-prep.md
 docs/submission-email-draft.md
 docs/traceability.md
 .neon
+
+# Project-local Neon CLI and Codex tooling
+/.agents/skills/neon/
+/.agents/skills/neon-*/
+/.codex/config.toml
+/skills-lock.json
+/neon.ts
+/package.json
+/package-lock.json
