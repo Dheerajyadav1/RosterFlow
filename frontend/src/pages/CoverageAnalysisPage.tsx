@@ -6,6 +6,8 @@ import { cn } from "@/utils/cn";
 import { useRosterContext } from "@/hooks/useRosterContext";
 import { api } from "@/services/api";
 
+const WEEKDAY_INITIAL = ["S", "M", "T", "W", "T", "F", "S"];
+
 export const CoverageAnalysisPage: React.FC = () => {
   const { selectedRosterId, pods } = useRosterContext();
   const [podFilter, setPodFilter] = useState<number | "ALL">("ALL");
@@ -38,7 +40,13 @@ export const CoverageAnalysisPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="hidden items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-600 sm:flex">
+            <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-emerald-200" /> Covered</span>
+            <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-amber-400" /> Understaffed</span>
+            <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-rose-600" /> Gap</span>
+            <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-slate-200" /> Closed</span>
+          </div>
           <select
             value={podFilter}
             onChange={(e) => setPodFilter(e.target.value === "ALL" ? "ALL" : Number(e.target.value))}
@@ -72,11 +80,22 @@ export const CoverageAnalysisPage: React.FC = () => {
                     Brand / Process
                   </th>
                   <th className="min-w-[80px] border-r border-slate-200 px-2 py-2 text-center font-semibold">Met Days</th>
-                  {dates.map((d) => (
-                    <th key={d} className="min-w-[38px] border-r border-slate-200 px-1 py-2 text-center font-medium">
-                      {d.slice(8)}
-                    </th>
-                  ))}
+                  {dates.map((d) => {
+                    const dow = new Date(`${d}T00:00:00`).getDay();
+                    const isWeekend = dow === 0 || dow === 6;
+                    return (
+                      <th
+                        key={d}
+                        className={cn(
+                          "min-w-[38px] border-r border-slate-200 px-1 py-1.5 text-center font-medium",
+                          isWeekend && "bg-slate-200/70 text-slate-700"
+                        )}
+                      >
+                        <div>{d.slice(8)}</div>
+                        <div className="text-[10px] font-normal text-slate-500">{WEEKDAY_INITIAL[dow]}</div>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
@@ -100,10 +119,10 @@ export const CoverageAnalysisPage: React.FC = () => {
                       <td key={cell.date} className="border-r border-slate-100 p-1 text-center">
                         {cell.status === "GAP" || cell.status === "UNDERSTAFFED" ? (
                           <Link
-                            to="/conflicts"
-                            title={`${row.brand_name} ${row.process_code} on ${cell.date}: ${cell.actual}/${cell.required}`}
+                            to={`/conflicts?date=${encodeURIComponent(cell.date)}&brandId=${row.brand_id}&processId=${row.process_id}`}
+                            title={`${row.brand_name} ${row.process_code} on ${cell.date}: ${cell.actual}/${cell.required} — click to resolve`}
                             className={cn(
-                              "inline-block w-8 rounded py-0.5 text-[10px] font-semibold",
+                              "inline-block w-8 rounded py-0.5 text-[10px] font-semibold transition-transform hover:scale-105",
                               cell.status === "GAP" ? "bg-rose-600 text-white" : "bg-amber-400 text-amber-950"
                             )}
                           >

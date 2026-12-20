@@ -18,6 +18,8 @@ import { cn } from "@/utils/cn";
 import { useRosterContext } from "@/hooks/useRosterContext";
 import { getActiveWorkspaceId, setActiveWorkspaceId } from "@/services/api";
 
+const API_DOCS_URL = `${(import.meta.env.VITE_API_BASE_URL || "/api").replace(/\/+$/, "")}/docs`;
+
 const navItems = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/planner", label: "Roster Planner", icon: CalendarDays },
@@ -70,6 +72,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close navigation menu"
             className="rounded p-1 text-slate-500 lg:hidden"
             onClick={() => setMobileNavOpen(false)}
           >
@@ -120,6 +124,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:px-6">
           <div className="flex items-center gap-3">
             <button
+              type="button"
+              aria-label="Open navigation menu"
               className="rounded-md border border-slate-200 p-1.5 text-slate-600 lg:hidden"
               onClick={() => setMobileNavOpen(true)}
             >
@@ -170,7 +176,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               </select>
             </div>
             <a
-              href="/api/docs"
+              href={API_DOCS_URL}
               target="_blank"
               rel="noreferrer"
               className="hidden rounded border border-slate-200 px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 sm:inline-block"
@@ -182,11 +188,25 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
         <main className="min-w-0 flex-1 p-4 lg:p-6">
           {["/employees", "/brands", "/pods"].includes(pathname) && (
-            <p className="mb-4 rounded-lg bg-indigo-50 p-3 text-xs text-indigo-900">
-              {workspaceId === "default"
-                ? "Shared organization changes affect all workspaces and revalidate active drafts."
-                : "Organization settings are read-only in this sandbox. Select Shared Baseline to edit them. Date-specific coverage overrides stay in your workspace."}
-            </p>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs text-indigo-900">
+              <span>
+                {workspaceId === "default"
+                  ? "Shared organization changes affect all workspaces and revalidate active drafts."
+                  : "Organization settings are read-only in this sandbox. Switch to Shared Baseline to edit them. Date-specific coverage overrides stay in your workspace."}
+              </span>
+              {workspaceId !== "default" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.localStorage.setItem("rosterflow_last_sandbox", workspaceId);
+                    handleWorkspaceChange("default");
+                  }}
+                  className="shrink-0 rounded-md border border-indigo-300 bg-white px-2.5 py-1 font-medium text-indigo-700 hover:bg-indigo-100"
+                >
+                  Switch to Shared Baseline
+                </button>
+              )}
+            </div>
           )}
           {children}
         </main>

@@ -54,9 +54,10 @@ const SCENARIOS = [
 ];
 
 export const OverviewPage: React.FC = () => {
-  const { activeRoster, pods, employees, brands, processes, refreshAll } = useRosterContext();
+  const { activeRoster, month, setMonth, pods, employees, brands, processes, refreshAll } = useRosterContext();
   const [scenarioMsg, setScenarioMsg] = useState<string | null>(null);
   const [runningKey, setRunningKey] = useState<string | null>(null);
+  const isDemoMonth = month === "2027-01";
 
   const metrics = activeRoster?.summary_metrics;
 
@@ -90,6 +91,9 @@ export const OverviewPage: React.FC = () => {
   }, [metrics]);
 
   const triggerScenario = async (key: string) => {
+    if (key === "normal" && !window.confirm("Reset demo data for the active workspace? Any edits, leaves, and overrides in this workspace will be restored to baseline.")) {
+      return;
+    }
     setRunningKey(key);
     setScenarioMsg(null);
     try {
@@ -249,6 +253,19 @@ export const OverviewPage: React.FC = () => {
           )}
         </div>
 
+        {!isDemoMonth && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <span>Demo scenarios target the seeded <strong>2027-01</strong> dataset (active month is {month}).</span>
+            <button
+              type="button"
+              onClick={() => setMonth("2027-01")}
+              className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+            >
+              Switch to 2027-01
+            </button>
+          </div>
+        )}
+
         {scenarioMsg && (
           <div className="mt-3 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
             {scenarioMsg}
@@ -267,7 +284,7 @@ export const OverviewPage: React.FC = () => {
                   size="sm"
                   variant={sc.key === "backup_recovery" || sc.key === "normal" ? "primary" : "outline"}
                   onClick={() => triggerScenario(sc.key)}
-                  disabled={runningKey !== null}
+                  disabled={runningKey !== null || (!isDemoMonth && sc.key !== "normal")}
                 >
                   <Play className="h-3 w-3" />
                   {runningKey === sc.key ? "Running..." : "Run Scenario"}

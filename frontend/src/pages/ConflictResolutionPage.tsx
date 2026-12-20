@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Sparkles, UserCheck, Wrench } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { AlertTriangle, CheckCircle2, Sparkles, UserCheck, Wrench, X } from "lucide-react";
 import { Badge, Button, Card } from "@/components/ui/primitives";
 import { useRosterContext } from "@/hooks/useRosterContext";
 import { api } from "@/services/api";
@@ -7,6 +8,13 @@ import type { BackupRecommendationResponse, RosterConflict } from "@/types/roste
 
 export const ConflictResolutionPage: React.FC = () => {
   const { activeRoster, brands, processes, employees, refreshAll } = useRosterContext();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const dateFilter = searchParams.get("date");
+  const brandFilter = searchParams.get("brandId");
+  const processFilter = searchParams.get("processId");
+  const hasFocusFilter = Boolean(dateFilter || brandFilter || processFilter);
+  const autoInspectedKey = useRef<string | null>(null);
+
   const [severityFilter, setSeverityFilter] = useState<"ALL" | "ERROR" | "WARNING">("ALL");
   const [selectedConflict, setSelectedConflict] = useState<RosterConflict | null>(null);
   const [backupData, setBackupData] = useState<BackupRecommendationResponse | null>(null);
@@ -23,10 +31,13 @@ export const ConflictResolutionPage: React.FC = () => {
     return activeRoster.conflicts
       .filter((c) => !c.is_resolved)
       .filter((c) => severityFilter === "ALL" || c.severity === severityFilter)
+      .filter((c) => !dateFilter || c.conflict_date === dateFilter)
+      .filter((c) => !brandFilter || String(c.brand_id ?? "") === brandFilter)
+      .filter((c) => !processFilter || String(c.process_id ?? "") === processFilter)
       .sort((a, b) => (a.severity === b.severity ? a.conflict_date.localeCompare(b.conflict_date) : a.severity === "ERROR" ? -1 : 1));
-  }, [activeRoster, severityFilter]);
+  }, [activeRoster, severityFilter, dateFilter, brandFilter, processFilter]);
 
-  const inspectConflict = async (conflict: RosterConflict) => {
+  const inspectConflict = useCallback(async (conflict: RosterConflict) => {
     if (!activeRoster) return;
     setSelectedConflict(conflict);
     setBackupData(null);
@@ -46,7 +57,15 @@ export const ConflictResolutionPage: React.FC = () => {
     } finally {
       setBusy(false);
     }
-  };
+  }, [activeRoster]);
+
+  useEffect(() => {
+    if (!hasFocusFilter || !activeRoster || openConflicts.length === 0) return;
+    const key = `${activeRoster.id}|${dateFilter ?? ""}|${brandFilter ?? ""}|${processFilter ?? ""}`;
+    if (autoInspectedKey.current === key) return;
+    autoInspectedKey.current = key;
+    void inspectConflict(openConflicts[0]);
+  }, [hasFocusFilter, activeRoster, openConflicts, dateFilter, brandFilter, processFilter, inspectConflict]);
 
   const applyCandidate = async (candidateId: number) => {
     if (!activeRoster || !backupData) return;
@@ -121,6 +140,27 @@ export const ConflictResolutionPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {hasFocusFilter && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+          <span>
+            Filtered from Coverage Analysis
+            {dateFilter && <> • Date: <strong>{dateFilter}</strong></>}
+            {brandFilter && <> • Brand: <strong>{brandMap.get(Number(brandFilter))?.name ?? `#${brandFilter}`}</strong></>}
+            {processFilter && <> • Process: <strong>{procMap.get(Number(processFilter))?.code ?? `#${processFilter}`}</strong></>}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              autoInspectedKey.current = null;
+              setSearchParams({});
+            }}
+            className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+          >
+            <X className="h-3 w-3" /> Clear filter
+          </button>
+        </div>
+      )}
 
       {statusMsg && (
         <div className="rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-900">

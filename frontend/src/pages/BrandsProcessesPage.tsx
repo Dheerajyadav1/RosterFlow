@@ -17,7 +17,6 @@ export const BrandsProcessesPage: React.FC = () => {
   const [bCode, setBCode] = useState("");
   const [bName, setBName] = useState("");
   const [bPod, setBPod] = useState<number>(pods[0]?.id ?? 1);
-  const [bSingle, setBSingle] = useState(true);
 
   const [rBrand, setRBrand] = useState<number>(brands[0]?.id ?? 1);
   const [rProc, setRProc] = useState<number>(processes[0]?.id ?? 1);
@@ -39,7 +38,7 @@ export const BrandsProcessesPage: React.FC = () => {
 
   const handleCreateBrand = async (e: React.FormEvent) => {
     e.preventDefault();
-    await api.createBrand({ code: bCode, name: bName, pod_id: bPod, is_single_resource: bSingle });
+    await api.createBrand({ code: bCode, name: bName, pod_id: bPod });
     setBCode("");
     setBName("");
     setBrandModal(false);
@@ -244,11 +243,8 @@ export const BrandsProcessesPage: React.FC = () => {
                 ))}
               </select>
             </div>
-            <div className="flex items-end pb-1">
-              <label className="flex items-center gap-2 font-medium">
-                <input type="checkbox" checked={bSingle} onChange={(e) => setBSingle(e.target.checked)} />
-                Single-Resource Brand
-              </label>
+            <div className="col-span-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600">
+              Single-resource vs. multi-resource classification is derived automatically once you configure processes and assign PRIMARY/SHARED employees on the Pods & Assignments page.
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">

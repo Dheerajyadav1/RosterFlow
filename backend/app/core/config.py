@@ -1,11 +1,17 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import List
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # Neon CLI writes to the repo root. Local backend overrides take precedence.
+    model_config = SettingsConfigDict(
+        env_file=(Path(__file__).resolve().parents[3] / ".env", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     APP_NAME: str = "RosterFlow API"
     APP_ENV: str = "development"  # development | test | production
@@ -16,6 +22,13 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173"
     GEMINI_API_KEY: str = ""
     AI_MODEL_NAME: str = "gemini-2.5-flash"
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def use_psycopg(cls, value: str) -> str:
+        if value.startswith(("postgresql://", "postgres://")):
+            return "postgresql+psycopg://" + value.split("://", 1)[1]
+        return value
 
     @field_validator("APP_ENV")
     @classmethod
