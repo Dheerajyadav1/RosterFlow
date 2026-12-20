@@ -3,10 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { GitBranch, RotateCcw } from "lucide-react";
 import { Badge, Button, Card } from "@/components/ui/primitives";
 import { useRosterContext } from "@/hooks/useRosterContext";
-import { api } from "@/services/api";
+import { api, getActiveWorkspaceId } from "@/services/api";
 
 export const RosterHistoryPage: React.FC = () => {
   const { rosters, selectedRosterId, setSelectedRosterId, activeRoster, refreshAll } = useRosterContext();
+  const shared = getActiveWorkspaceId() === "default";
+  const [actionError, setActionError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
 
   const auditQuery = useQuery({
@@ -19,10 +21,13 @@ export const RosterHistoryPage: React.FC = () => {
     if (!window.confirm("Replace this workspace's roster history, leave, holidays and coverage overrides? Shared organization settings and other workspaces will be preserved.")) {
       return;
     }
+    setActionError(null);
     setResetting(true);
     try {
       await api.resetDemo();
       await refreshAll();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Reset failed. Refresh before retrying.");
     } finally {
       setResetting(false);
     }
@@ -39,10 +44,11 @@ export const RosterHistoryPage: React.FC = () => {
         </div>
         <Button size="sm" variant="outline" onClick={handleResetDemo} disabled={resetting}>
           <RotateCcw className="h-3.5 w-3.5" />
-          {resetting ? "Resetting..." : "Isolated Demo Reset"}
+          {resetting ? "Resetting..." : shared ? "Reset Shared Baseline" : "Reset Sandbox"}
         </Button>
       </div>
 
+      {actionError && <p role="alert" className="text-sm text-rose-700">{actionError}</p>}
       {/* Revisions Table */}
       <Card className="overflow-hidden">
         <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700">
@@ -96,9 +102,14 @@ export const RosterHistoryPage: React.FC = () => {
                           size="sm"
                           variant="ghost"
                           onClick={async () => {
-                            const created = await api.reviseRoster(r.id);
-                            setSelectedRosterId(created.id);
-                            await refreshAll();
+                            setActionError(null);
+                            try {
+                              const created = await api.reviseRoster(r.id);
+                              await refreshAll();
+                              setSelectedRosterId(created.id);
+                            } catch (error) {
+                              setActionError(error instanceof Error ? error.message : "Could not create revision.");
+                            }
                           }}
                         >
                           <GitBranch className="h-3.5 w-3.5" /> Branch Draft

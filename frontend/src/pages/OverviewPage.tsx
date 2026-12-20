@@ -75,40 +75,61 @@ export const OverviewPage: React.FC = () => {
   const podChartData = useMemo(() => {
     if (!activeRoster) return [];
     const empPod = new Map(employees.map((e) => [e.id, e.pod_id]));
-    const counts = new Map<number, { working: number; off: number }>();
-    for (const p of pods) counts.set(p.id, { working: 0, off: 0 });
+    const counts = new Map<number, { working: number; standby: number; off: number }>();
+    for (const p of pods) counts.set(p.id, { working: 0, standby: 0, off: 0 });
     for (const ent of activeRoster.entries) {
       const pid = empPod.get(ent.employee_id);
       if (!pid || !counts.has(pid)) continue;
       const bucket = counts.get(pid)!;
       if (ent.daily_status === "WORKING") bucket.working += 1;
+      else if (ent.daily_status === "STANDBY") bucket.standby += 1;
       else bucket.off += 1;
     }
     return pods.map((p) => ({
       name: p.code.replace("POD-", ""),
       Working: counts.get(p.id)?.working ?? 0,
+      Standby: counts.get(p.id)?.standby ?? 0,
       OffLeave: counts.get(p.id)?.off ?? 0,
     }));
   }, [activeRoster, employees, pods]);
 
-  const statusBreakdown = useMemo(() => {
-    if (!metrics) return [];
-    return [
-      { name: "Working", value: metrics.working_days ?? 0, color: "#4f46e5" },
-      { name: "Standby Relief", value: metrics.standby_days ?? 0, color: "#8b5cf6" },
-      { name: "Weekly Off", value: metrics.weekly_offs ?? 0, color: "#94a3b8" },
-      { name: "Leave / Comp-Off", value: metrics.leave_days ?? 0, color: "#f59e0b" },
-    ].filter((d) => d.value > 0);
-  }, [metrics]);
+  const { statusBreakdown, backupShifts, backupAllocations } = useMemo(() => {
+    const counts = new Map<string, number>();
+    let shifts = 0;
+    let allocations = 0;
+    for (const entry of activeRoster?.entries ?? []) {
+      counts.set(entry.daily_status, (counts.get(entry.daily_status) ?? 0) + 1);
+      const backups = entry.allocations.filter(a => a.allocation_source === "BACKUP").length;
+      if (backups) shifts++;
+      allocations += backups;
+    }
+    const categories = [
+      ["WORKING", "Working", "#4f46e5"],
+      ["STANDBY", "Standby", "#8b5cf6"],
+      ["WEEKLY_OFF", "Weekly Off", "#94a3b8"],
+      ["PLANNED_LEAVE", "Leave", "#f59e0b"],
+      ["COMP_OFF", "Comp-Off", "#0d9488"],
+      ["PUBLIC_HOLIDAY_OFF", "Holiday", "#0284c7"],
+      ["UNAVAILABLE", "Unavailable", "#e11d48"],
+    ];
+    return {
+      statusBreakdown: categories.map(([status, name, color]) => ({
+        name, color, value: counts.get(status) ?? 0,
+      })).filter(item => item.value > 0),
+      backupShifts: shifts,
+      backupAllocations: allocations,
+    };
+  }, [activeRoster]);
 
   const triggerScenario = async (key: string) => {
-    if (key === "normal" && !window.confirm("Reset demo data for the active workspace? Any edits, leaves, and overrides in this workspace will be restored to baseline.")) {
+    if (key === "normal" && !window.confirm("Reset the entire active workspace? This replaces all roster revisions, audit history, leave, holidays and overrides across all months.")) {
       return;
     }
     setRunningKey(key);
     setScenarioMsg(null);
     try {
       const res = await api.triggerDemoScenario(key);
+      if (key === "normal") setMonth("2027-01");
       setScenarioMsg(res.message);
       await refreshAll();
     } catch (err) {
@@ -179,7 +200,7 @@ export const OverviewPage: React.FC = () => {
             <CheckCircle2 className="h-4 w-4 text-indigo-600" />
           </div>
           <div className="mt-2 text-2xl font-semibold text-slate-900">
-            {metrics ? (metrics.coverage_percentage + "%") : "N/A"}
+            {metrics?.coverage_percentage != null ? metrics.coverage_percentage + "%" : "N/A"}
           </div>
           <div className="mt-1 text-xs text-slate-500">
             {metrics ? metrics.covered_slots + " / " + metrics.total_required_slots + " staffing slots filled"
@@ -201,20 +222,36 @@ export const OverviewPage: React.FC = () => {
               className={`h-4 w-4 ${(metrics?.error_count ?? 0) > 0 ? "text-rose-600" : "text-emerald-600"}`}
             />
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold text-slate-900">{metrics?.error_count ?? 0} Errors</span>
-            <span className="text-xs text-amber-700">{metrics?.warning_count ?? 0} Warnings</span>
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            {metrics?.backup_assignments ?? 0} backup relief shift(s) active
-          </div>
+          {!metrics ? (
+            <p className="mt-3 text-sm text-slate-500">No validation results available.</p>
+          ) : (
+            <>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-semibold text-slate-900">{metrics.error_count} Errors</span>
+                <span className="text-xs text-amber-700">{metrics.warning_count} Warnings</span>
+              </div>
+              <div className="mt-1 text-xs text-slate-500" title="One employee working backup on one date counts as one shift, even across several processes.">
+                {backupShifts} backup shifts across {backupAllocations} process assignments
+              </div>
+            </>
+          )}
         </Card>
       </div>
 
+      {activeRoster?.status === "DRAFT" && (metrics?.missing_slots ?? 0) > 0 &&
+        activeRoster.scheduling_runs.some(run => run.notes?.includes("Stage 1 coverage=FEASIBLE")) && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          This saved draft has staffing gaps. The solver did not prove that these gaps are unavoidable.{" "}
+          <Link className="font-semibold underline" to="/planner">Generate a new revision in the planner</Link>
+          {" "}to try again while retaining the original, or{" "}
+          <Link className="font-semibold underline" to="/conflicts">review the current gaps</Link>.
+        </div>
+      )}
+
       {/* Charts */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      {activeRoster && <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="p-4 lg:col-span-2">
-          <h2 className="text-sm font-semibold text-slate-800">Pod Shift Distribution (Working vs Off/Leave)</h2>
+          <h2 className="text-sm font-semibold text-slate-800">Pod Shift Distribution</h2>
           <p className="text-xs text-slate-500">Calculated from persisted daily roster entries for {activeRoster?.month ?? "selected month"}.</p>
           <div className="mt-3 h-64">
             <ResponsiveContainer width="100%" height="100%">
@@ -223,8 +260,9 @@ export const OverviewPage: React.FC = () => {
                 <XAxis dataKey="name" tick={{ fontSize: 12 }} />
                 <YAxis tick={{ fontSize: 12 }} />
                 <Tooltip />
-                <Bar dataKey="Working" fill="#4f46e5" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="OffLeave" name="Off / Leave" fill="#cbd5e1" radius={[4, 4, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="Working" fill="#4f46e5" radius={[4, 4, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="Standby" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="OffLeave" name="Off / Leave / Unavailable" fill="#cbd5e1" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -236,7 +274,7 @@ export const OverviewPage: React.FC = () => {
           <div className="mt-3 h-64">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
-                <Pie data={statusBreakdown} dataKey="value" nameKey="name" innerRadius={48} outerRadius={78} paddingAngle={2}>
+                <Pie isAnimationActive={false} data={statusBreakdown} dataKey="value" nameKey="name" innerRadius={48} outerRadius={78} paddingAngle={2}>
                   {statusBreakdown.map((entry, idx) => (
                     <Cell key={idx} fill={entry.color} />
                   ))}
@@ -254,7 +292,7 @@ export const OverviewPage: React.FC = () => {
             ))}
           </div>
         </Card>
-      </div>
+      </div>}
 
       {/* Reproducible Demonstration Scenarios */}
       <Card className="p-4">

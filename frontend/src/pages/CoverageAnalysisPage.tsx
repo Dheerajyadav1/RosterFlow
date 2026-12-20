@@ -9,7 +9,7 @@ import { api } from "@/services/api";
 const WEEKDAY_INITIAL = ["S", "M", "T", "W", "T", "F", "S"];
 
 export const CoverageAnalysisPage: React.FC = () => {
-  const { selectedRosterId, pods } = useRosterContext();
+  const { selectedRosterId, pods, month, rosterLoadFailed, isLoadingRoster } = useRosterContext();
   const [podFilter, setPodFilter] = useState<number | "ALL">("ALL");
   const [onlyGaps, setOnlyGaps] = useState(false);
 
@@ -72,11 +72,15 @@ export const CoverageAnalysisPage: React.FC = () => {
       </div>
 
       <Card className="overflow-hidden">
-        {query.isError ? (
+        {rosterLoadFailed ? (
+          <p role="alert" className="p-8 text-sm text-rose-700">Unable to load roster. Refresh to retry.</p>
+        ) : !selectedRosterId && !isLoadingRoster ? (
+          <p className="p-8 text-center text-sm text-slate-500">No roster generated for {month} yet.</p>
+        ) : query.isError ? (
           <div role="alert" className="p-6 text-sm text-rose-700">
             Coverage could not be loaded. <button className="underline" onClick={() => query.refetch()}>Retry</button>
           </div>
-        ) : query.isLoading ? (
+        ) : query.isLoading || isLoadingRoster ? (
           <div className="p-8 text-center text-sm text-slate-500">Computing coverage heatmap...</div>
         ) : rows.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">No matching brand-process rows.</div>

@@ -49,6 +49,7 @@ export const RosterPlannerPage: React.FC = () => {
     setSelectedRosterId,
     activeRoster,
     isLoadingRoster,
+    rosterLoadFailed,
     pods,
     employees,
     brands,
@@ -323,7 +324,7 @@ export const RosterPlannerPage: React.FC = () => {
               ))}
             </select>
           )}
-          <Button size="sm" onClick={handleGenerate} disabled={busyAction !== null}>
+          <Button size="sm" onClick={handleGenerate} disabled={busyAction !== null || isLoadingRoster || rosterLoadFailed}>
             <Play className="h-3.5 w-3.5" />
             {busyAction === "generate" ? "Generating..." : "Generate Roster"}
           </Button>
@@ -489,12 +490,14 @@ export const RosterPlannerPage: React.FC = () => {
         </div>
       </Card>
 
-      {isLoadingRoster ? (
+      {rosterLoadFailed ? (
+        <Card className="p-8 text-sm text-rose-700">Unable to load the roster. Refresh before generating a revision.</Card>
+      ) : isLoadingRoster ? (
         <Card className="p-8 text-center text-sm text-slate-500">Loading roster schedule...</Card>
       ) : !activeRoster ? (
         <Card className="p-8 text-center">
           <p className="text-sm text-slate-600">No roster generated for {month} yet.</p>
-          <Button className="mt-3" onClick={handleGenerate}>
+          <Button className="mt-3" onClick={handleGenerate} disabled={busyAction !== null}>
             Generate {month} Roster
           </Button>
         </Card>

@@ -224,19 +224,19 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
                 <div className="text-[11px] font-medium uppercase text-slate-500">Original slots</div>
-                <div className="mt-1 text-lg font-semibold text-slate-900">{result.before.coverage_percentage}%</div>
+                <div className="mt-1 text-lg font-semibold text-slate-900">{result.before.coverage_percentage.toFixed(2)}%</div>
                 <div className="text-xs text-slate-500">{result.before.error_count} critical conflict(s)</div>
               </div>
               <div className="rounded-md border border-rose-200 bg-rose-50 p-3">
                 <div className="text-[11px] font-medium uppercase text-rose-600">Unrepaired slots</div>
-                <div className="mt-1 text-lg font-semibold text-rose-900">{result.after.coverage_percentage}%</div>
+                <div className="mt-1 text-lg font-semibold text-rose-900">{result.after.coverage_percentage.toFixed(2)}%</div>
                 <div className="text-xs text-rose-700">{result.after.error_count} critical conflict(s)</div>
               </div>
               {result.repaired_preview && (
                 <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3">
                   <div className="text-[11px] font-medium uppercase text-emerald-700">Repaired slots</div>
                   <div className="mt-1 text-lg font-semibold text-emerald-900">
-                    {result.repaired_preview.coverage_percentage}%
+                    {result.repaired_preview.coverage_percentage.toFixed(2)}%
                   </div>
                   <div className="text-xs text-emerald-700">
                     {result.repaired_preview.error_count} error(s) • {result.repaired_preview.changed_entries_count} shift(s) adjusted
@@ -275,15 +275,18 @@ export const WhatIfModal: React.FC<WhatIfModalProps> = ({
                 <div className="mb-2 text-xs font-semibold text-slate-700">
                   Localized Partial Repair Diff ({result.repaired_preview.solver_status} in {result.repaired_preview.duration_ms}ms)
                 </div>
-                <div className="max-h-36 space-y-1 overflow-y-auto text-xs">
+                {result.repaired_preview.changed_entries_count > result.repaired_preview.changes.length && (
+                  <p className="mb-2 text-xs text-slate-600">Showing {result.repaired_preview.changes.length} of {result.repaired_preview.changed_entries_count} adjusted shifts.</p>
+                )}
+                <div className="max-h-48 space-y-1 overflow-y-auto text-xs">
                   {result.repaired_preview.changes.map((ch, idx) => (
-                    <div key={idx} className="flex items-center gap-2 rounded bg-slate-50 px-2 py-1">
+                    <div key={idx} className="flex flex-wrap items-center gap-2 rounded bg-slate-50 px-2 py-1">
                       <span className="font-medium text-slate-800">{ch.employee_name}</span>
                       <span className="text-slate-500">{ch.work_date}</span>
                       <Badge tone="neutral">{ch.old_status}</Badge>
                       <ArrowRight className="h-3 w-3 text-slate-400" />
                       <Badge tone="info">{ch.new_status}</Badge>
-                      <span className="truncate text-slate-600">{ch.new_allocations.join(", ")}</span>
+                      <span className="min-w-0 break-words text-slate-600">{ch.new_allocations.join(", ")}</span>
                     </div>
                   ))}
                 </div>

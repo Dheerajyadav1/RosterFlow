@@ -8,11 +8,20 @@ import type { BackupRecommendationResponse, RosterConflict } from "@/types/roste
 
 export const ConflictResolutionPage: React.FC = () => {
   const { month, activeRoster } = useRosterContext();
-  return <ConflictPanel key={[month, activeRoster?.id, activeRoster?.version_id].join(":")} />;
+  return <ConflictView key={[month, activeRoster?.id].join(":")} />;
 };
 
-const ConflictPanel: React.FC = () => {
-  const { activeRoster, brands, processes, employees, refreshAll } = useRosterContext();
+const ConflictView: React.FC = () => {
+  const { activeRoster } = useRosterContext();
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  return <ConflictPanel key={activeRoster?.version_id} statusMsg={statusMsg} setStatusMsg={setStatusMsg} />;
+};
+
+const ConflictPanel: React.FC<{
+  statusMsg: string | null;
+  setStatusMsg: (message: string | null) => void;
+}> = ({ statusMsg, setStatusMsg }) => {
+  const { activeRoster, month, isLoadingRoster, rosterLoadFailed, brands, processes, employees, refreshAll } = useRosterContext();
   const [searchParams, setSearchParams] = useSearchParams();
   const dateFilter = searchParams.get("date");
   const brandFilter = searchParams.get("brandId");
@@ -29,7 +38,6 @@ const ConflictPanel: React.FC = () => {
     explanation: { source: string; summary: string };
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const brandMap = useMemo(() => new Map(brands.map((b) => [b.id, b])), [brands]);
   const procMap = useMemo(() => new Map(processes.map((p) => [p.id, p])), [processes]);
@@ -83,7 +91,7 @@ const ConflictPanel: React.FC = () => {
       if (current) setInspecting(false);
     });
     return () => { current = false; };
-  }, [activeRoster, selectedConflict]);
+  }, [activeRoster, selectedConflict, setStatusMsg]);
 
   useEffect(() => {
     if (!hasFocusFilter || !activeRoster || openConflicts.length === 0) return;
@@ -131,7 +139,8 @@ const ConflictPanel: React.FC = () => {
         coverage_percentage: number;
       };
       setStatusMsg(
-        `Partial repair adjusted ${res.changed_entries} entries. Slot coverage: ${res.coverage_percentage}%, Remaining errors: ${res.error_count}.`
+        `Partial repair adjusted ${res.changed_entries} entries. Slot coverage: ${res.coverage_percentage}%. Remaining errors: ${res.error_count}.` +
+        (res.error_count ? " Review remaining gaps manually. Locked shifts were preserved." : "")
       );
       await refreshAll();
     } catch (err) {
@@ -152,8 +161,10 @@ const ConflictPanel: React.FC = () => {
             Deterministic conflict audit separating mandatory blocking errors from soft preference warnings.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
+            aria-label="Conflict severity"
+            disabled={!activeRoster || rosterLoadFailed}
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value as "ALL" | "ERROR" | "WARNING")}
             className="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs"
@@ -163,7 +174,8 @@ const ConflictPanel: React.FC = () => {
             <option value="WARNING">Preference Warnings</option>
           </select>
           {activeRoster && !isPublished && (
-            <Button size="sm" onClick={handlePartialRepair} disabled={busy}>
+            <Button size="sm" onClick={handlePartialRepair} disabled={busy || !activeRoster.conflicts.some(c => !c.is_resolved && c.severity === "ERROR")}
+              title="Repairs all open errors across this revision, regardless of filters">
               <Wrench className="h-3.5 w-3.5" />
               Auto-Repair Open Gaps
             </Button>
@@ -204,7 +216,14 @@ const ConflictPanel: React.FC = () => {
           <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700">
             Active Validation Findings ({openConflicts.length})
           </div>
-          {openConflicts.length === 0 ? (
+          {!activeRoster || rosterLoadFailed ? (
+            <p role="status" className="p-8 text-center text-sm text-slate-600">
+              {rosterLoadFailed ? "Unable to load the roster. Refresh to retry." :
+                isLoadingRoster ? "Loading findings..." : "No roster generated for " + month + " yet."}
+            </p>
+          ) : openConflicts.length === 0 && activeRoster.conflicts.some(c => !c.is_resolved) ? (
+            <p className="p-8 text-center text-sm text-slate-600">No findings match these filters. Other findings remain open.</p>
+          ) : openConflicts.length === 0 ? (
             <div className="flex flex-col items-center justify-center p-10 text-center">
               <CheckCircle2 className="h-8 w-8 text-emerald-600" />
               <div className="mt-2 text-sm font-semibold text-slate-800">Zero Open Conflicts</div>
@@ -287,6 +306,12 @@ const ConflictPanel: React.FC = () => {
                     </span>
                   </div>
 
+                  {!isPublished && backupData.candidates.length > 0 && (
+                    <p className="text-xs text-slate-600">
+                      Apply covers this process and locks the full shift. Automatic repair preserves that lock.
+                      To cover several gaps together, run automatic repair first.
+                    </p>
+                  )}
                   {backupData.candidates.length === 0 ? (
                     <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
                       No eligible backup candidate passes all hard shift, capacity, and weekly-off constraints on {backupData.target_date}.

@@ -42,7 +42,21 @@ async function run(browser) {
   assert.equal(metrics.missing_slots, 0);
   await see(metrics.covered_slots + " / " + metrics.total_required_slots + " staffing slots");
   console.log("Dashboard", metrics, roster.summary_metrics.warning_count);
+  const entries = (await get(base)).entries;
+  const backupCounts = entries.map(e => e.allocations.filter(a => a.allocation_source === "BACKUP").length);
+  await see(backupCounts.filter(Boolean).length + " backup shifts across " +
+    backupCounts.reduce((sum, count) => sum + count, 0) + " process assignments");
   await shot("dashboard");
+  await page.goto(url + "/conflicts");
+  await page.locator("select").filter({has:page.locator('option[value="ERROR"]')}).selectOption("ERROR");
+  await see("No findings match these filters. Other findings remain open.");
+  await page.locator("#global-month").fill("2027-02");
+  await see("No roster generated for 2027-02 yet.");
+  assert.equal(await page.getByText("Zero Open Conflicts").count(), 0);
+  await page.locator('a[href="/"]').first().click();
+  await see("No validation results available.");
+  await page.locator('a[href="/coverage"]').first().click();
+  await see("No roster generated for 2027-02 yet.");
   await page.goto(url + "/planner");
   await see("What-If Simulator");
   for (const view of ["Pod-Wise","Brand-Wise","Process-Wise","Employee-Wise","Company-Wide"]) {
@@ -101,6 +115,7 @@ async function run(browser) {
   await button("Apply").first().click();
   assert.equal((await applied).status(),200);
   await see(/Select any conflict/);
+  await see(/Backup assigned and roster revalidated successfully/);
   await page.goto(url + "/coverage");
   await page.getByText("Show gaps only").click();
   await page.locator("table tbody tr").first().waitFor();
@@ -116,7 +131,19 @@ async function run(browser) {
   assert.match((await download).suggestedFilename(), /csv$/);
   await page.goto(url + "/conflicts");
   await button("Auto-Repair Open Gaps").click();
-  await page.waitForLoadState("networkidle");
+  await see(/Partial repair adjusted/);
+  // A manual backup locks the full shift. Depending on the seed, that
+  // employee may also be the only candidate for the other two processes.
+  let remaining = (await get(base)).summary_metrics.error_count;
+  while (remaining) {
+    await items.first().click();
+    await button("Apply").first().click();
+    await see(/Backup assigned and roster revalidated successfully/);
+    await page.waitForLoadState("networkidle");
+    const count = (await get(base)).summary_metrics.error_count;
+    assert.ok(count < remaining, "Manual resolution must reduce the open error count");
+    remaining = count;
+  }
   await page.goto(url + "/planner");
   await button("Validate").click();
   await see(/Validation complete/);
@@ -140,6 +167,15 @@ async function run(browser) {
     await page.waitForLoadState("networkidle");
     console.log(route, await page.locator("h1").first().innerText());
   }
+  await page.setViewportSize({width:390,height:844});
+  for (const route of ["","planner","coverage","conflicts","employees","brands","pods","leaves","history"]) {
+    await page.goto(url + "/" + route);
+    await page.locator("h1").first().waitFor();
+    await page.waitForLoadState("networkidle");
+    const width = await page.locator("body").evaluate(body => body.scrollWidth);
+    assert.ok(width <= 390, route + " overflows to " + width);
+  }
+  console.log("Mobile width passed on all nine routes");
   assert.deepEqual(errors, []);
   console.log("PASS",workspace);
 }

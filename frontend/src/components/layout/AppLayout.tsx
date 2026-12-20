@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
   AlertTriangle,
@@ -37,6 +37,16 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const { activeRoster, month, setMonth } = useRosterContext();
   const workspaceId = getActiveWorkspaceId();
+
+  useEffect(() => {
+    const syncWorkspace = (event: StorageEvent) => {
+      if (event.key === "rosterflow_workspace_id" && event.newValue !== workspaceId) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener("storage", syncWorkspace);
+    return () => window.removeEventListener("storage", syncWorkspace);
+  }, [workspaceId]);
 
   const handleWorkspaceChange = (nextWs: string) => {
     setActiveWorkspaceId(nextWs);
@@ -121,7 +131,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:px-6">
+        <header className="sticky top-0 z-30 flex min-h-14 flex-wrap items-center justify-between gap-2 py-2 border-b border-slate-200 bg-white px-4 lg:px-6">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -139,12 +149,12 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 id="global-month"
                 type="month"
                 value={month}
-                onChange={(e) => setMonth(e.target.value)}
+                onChange={(e) => { if (e.target.value) setMonth(e.target.value); }}
                 className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-none"
               />
             </div>
             {activeRoster && (
-              <div className="hidden items-center gap-2 sm:flex">
+              <div className="hidden flex-wrap items-center gap-2 md:flex">
                 <Badge tone={statusTone}>
                   Rev {activeRoster.revision_number} • {activeRoster.status}
                 </Badge>
@@ -159,6 +169,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             <div className="flex items-center gap-1.5">
               <span className="hidden text-[11px] text-slate-500 md:inline">Workspace:</span>
               <select
+                aria-label="Workspace"
                 value={workspaceId === "default" ? "default" : "sandbox"}
                 onChange={(e) => {
                   if (e.target.value === "default") {
